@@ -31,6 +31,11 @@ struct FirmwareUpdateView: View {
                                 Spacer()
                                 headerAction
                             }
+                            if let cloudBanner {
+                                Text(cloudBanner)
+                                    .font(AbundanceFont.caption)
+                                    .foregroundStyle(theme.textAccentOcean)
+                            }
                             if let instructions {
                                 Text(instructions)
                                     .font(AbundanceFont.caption)
@@ -40,7 +45,7 @@ struct FirmwareUpdateView: View {
                             row("Status", statusValue)
                             row("Current", cameraVersion.map { "v\($0)" } ?? "—")
                             row("Available", latestRelease.map { "v\($0.version)" } ?? "—",
-                                danger: latestRelease?.critical == true && cameraVersion != latestRelease?.version)
+                                danger: latestRelease.map { $0.critical && !isInstalled($0) } ?? false)
                             row("Notes", latestRelease?.notes ?? "—")
                             if let progress = downloadProgress ?? uploadProgress {
                                 ProgressView(value: progress)
@@ -69,11 +74,32 @@ struct FirmwareUpdateView: View {
     }
 
     private var updateConfirmed: Bool {
-        verifiedVersion != nil && verifiedVersion == latestRelease?.version
+        guard let verifiedVersion, let latestRelease else { return false }
+        return FirmwareVersion(verifiedVersion) >= FirmwareVersion(latestRelease.version)
     }
 
     private var cameraVersion: String? {
         store.device?.firmwareVersion
+    }
+
+    /// True when the camera already runs `release` or newer — version-aware,
+    /// so "1.0.9" vs "1.0.10" orders numerically and a "-dirty" build counts
+    /// as older than its release.
+    private func isInstalled(_ release: FirmwareRelease) -> Bool {
+        guard let cameraVersion else { return false }
+        return FirmwareVersion(cameraVersion) >= FirmwareVersion(release.version)
+    }
+
+    /// Fleet-side availability note from the launch-time check: shown when
+    /// the cloud knows a newer release than what this camera runs (or, with
+    /// no camera connected, than what it last reported).
+    private var cloudBanner: String? {
+        guard let cloud = store.cloudUpdate, cloud.updateAvailable else { return nil }
+        if let cameraVersion,
+           FirmwareVersion(cameraVersion) >= FirmwareVersion(cloud.latest.version) {
+            return nil
+        }
+        return "Update available: the fleet lists v\(cloud.latest.version) for this camera."
     }
 
     // MARK: - Copy
@@ -84,7 +110,7 @@ struct FirmwareUpdateView: View {
         if isDownloading { return "Downloading…" }
         if isChecking { return "Checking…" }
         if let latestRelease {
-            if let cameraVersion, cameraVersion == latestRelease.version {
+            if isInstalled(latestRelease) {
                 return "Up to date"
             }
             if downloadedBundle != nil { return "Ready to update" }
@@ -113,7 +139,7 @@ struct FirmwareUpdateView: View {
             return "Restart takes about a minute. Rejoin A4-Abundance Wi-Fi when available."
         }
         if let latestRelease {
-            if let cameraVersion, cameraVersion == latestRelease.version { return nil }
+            if isInstalled(latestRelease) { return nil }
             if downloadedBundle != nil {
                 return "Send upgrade bundle to camera. Requires camera restart to install. Do not remove power."
             }
@@ -156,7 +182,7 @@ struct FirmwareUpdateView: View {
             hasDownloadedBundle: downloadedBundle != nil,
             runsInstalledVersionCheck: awaitsInstalledVersionCheck,
             isBusy: isChecking || isDownloading || isInstalling || isVerifying,
-            releaseIsInstalled: latestRelease?.version == store.device?.firmwareVersion
+            releaseIsInstalled: latestRelease.map(isInstalled) ?? false
         )
     }
 
@@ -283,7 +309,7 @@ struct FirmwareUpdateView: View {
             message = "Camera returned, but this app could not reconnect. Check again."
             return
         }
-        if health.firmwareVersion == latestRelease.version {
+        if FirmwareVersion(health.firmwareVersion) >= FirmwareVersion(latestRelease.version) {
             verifiedVersion = health.firmwareVersion
             awaitsInstalledVersionCheck = false
             return

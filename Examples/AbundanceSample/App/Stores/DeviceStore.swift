@@ -26,6 +26,10 @@ final class DeviceStore {
     /// the next start() or an explicit dismissal.
     private(set) var interruption: RecordingInterruption?
     var lastError: String?
+    /// Fleet-side firmware verdict for the last paired device, published by
+    /// `checkCloudUpdate`. Nil until a check ran (or when fleet access is not
+    /// configured — see `AppEnvironment`).
+    private(set) var cloudUpdate: FleetFirmwareCheck?
 
     /// Automatic backlog drain plus manual per-session downloads.
     let downloads: OffloadStore
@@ -120,6 +124,9 @@ final class DeviceStore {
     private var eventTask: Task<Void, Never>?
     private var stopInFlight = false
     private let defaults: UserDefaults
+    /// Last-paired identity for the fleet API, so the launch-time update
+    /// check works away from the camera's Wi-Fi.
+    private let pairedRecords = PairedDeviceStore()
 
     // Sample-app simplicity: credentials live in UserDefaults. They grant
     // control of the camera, so a production app should use the Keychain —
@@ -190,12 +197,24 @@ final class DeviceStore {
         interruption = nil
         recordingSince = nil
         defaults.removeObject(forKey: Self.credentialsKey)
+        // No pairing, nothing for the fleet to check against.
+        pairedRecords.clear()
+        cloudUpdate = nil
     }
 
     private func adopt(_ device: AbundanceDevice) {
         self.device = device
         downloads.attach(device.recordings)
         open()
+        // Remember this pairing for fleet lookups (one status() read picks up
+        // the factory UUID when the firmware reports one).
+        Task { await pairedRecords.record(from: device) }
+    }
+
+    /// Fleet-side update check, runnable away from the camera: it uses the
+    /// last recorded pairing, so launch can run it before any connection.
+    func checkCloudUpdate(using client: AbundanceFleetClient) async {
+        cloudUpdate = try? await client.checkForUpdate(using: pairedRecords)
     }
 
     // MARK: - Event stream lifecycle
@@ -400,6 +419,8 @@ final class DeviceStore {
             return "Preview protocol error — update the app or the device."
         case .clockSync:
             return "UTC time synchronization failed — check the connection and try again."
+        case .cloud(let message):
+            return message
         }
     }
 }

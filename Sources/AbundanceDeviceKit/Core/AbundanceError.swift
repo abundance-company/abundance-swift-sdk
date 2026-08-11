@@ -16,12 +16,26 @@ public enum AbundanceError: Error, Sendable {
     case hashMismatch(artifact: String, expected: String, computed: String)
     /// APS offered firmware for a different hardware target.
     case incompatibleFirmwareRelease(expectedBoard: String, actualBoard: String)
+    /// The fleet API refused the call — its error envelope's message, meant
+    /// for display, or a synthesized one when the envelope was absent.
+    case cloud(message: String)
     /// The pre-recording clock-anchor exchange failed client-side (device
     /// rejected an anchor, non-monotonic clock, timestamp overflow).
     case clockSync(String)
     /// The preview stream violated its wire contract — reconnecting cannot fix
     /// a protocol mismatch.
     case previewProtocolViolation(PreviewStreamError)
+}
+
+extension AbundanceError: LocalizedError {
+    /// Only `.cloud` carries server-authored display text; every other case
+    /// keeps the default description, so existing handling is unchanged.
+    public var errorDescription: String? {
+        switch self {
+        case .cloud(let message): message
+        default: nil
+        }
+    }
 }
 
 /// The wire error envelope: `{"error":{code,message,details?,retryable}}`.

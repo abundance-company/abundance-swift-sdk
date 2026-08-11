@@ -18,6 +18,8 @@ public struct DeviceSnapshot: Decodable, Sendable, Equatable {
         public var bootId: String?
         public var deviceUptimeS: Double?
         public var timeSynced: Bool?
+        /// Factory-assigned identity; omitted by firmware that predates it.
+        public var factoryUuid: String?
     }
 
     public struct Camera: Decodable, Sendable, Equatable {
@@ -90,6 +92,9 @@ public struct DeviceSnapshot: Decodable, Sendable, Equatable {
 }
 
 public extension DeviceSnapshot {
+    /// Factory-assigned identity from the static snapshot — the key the fleet
+    /// API's per-device lookups take. Nil on firmware that predates it.
+    var factoryUUID: String? { meta?.factoryUuid }
     var cameraState: CameraState { CameraState(camera?.state) }
     var recordingState: RecordingState { RecordingState(recording?.state) }
     var streamState: StreamState { StreamState(stream?.state) }

@@ -17,6 +17,31 @@ public struct FirmwareRelease: Decodable, Sendable, Equatable {
     /// Audit data only. Update decisions must not use device wallclock time.
     public let releasedAt: String
 
+    /// Memberwise creation for callers that assemble releases from other
+    /// sources — the fleet API states `board` once per response, so its
+    /// client injects it into each entry.
+    public init(
+        board: String,
+        version: String,
+        bundleSHA256: String,
+        bundleBytes: Int64,
+        bundleURL: URL,
+        signatureURL: URL,
+        notes: String? = nil,
+        critical: Bool = false,
+        releasedAt: String
+    ) {
+        self.board = board
+        self.version = version
+        self.bundleSHA256 = bundleSHA256
+        self.bundleBytes = bundleBytes
+        self.bundleURL = bundleURL
+        self.signatureURL = signatureURL
+        self.notes = notes
+        self.critical = critical
+        self.releasedAt = releasedAt
+    }
+
     private enum CodingKeys: String, CodingKey {
         case board
         case version

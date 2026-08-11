@@ -44,6 +44,16 @@ final class WireDecodingTests: XCTestCase {
         XCTAssertNil(snapshot.network)
     }
 
+    func testSnapshotDecodesFactoryUUIDWhenPresent() throws {
+        let json = """
+        { "meta": { "boot_id": "b", "device_uptime_s": 1, "time_synced": true,
+                    "factory_uuid": "abcdef0123456789" } }
+        """
+        let snapshot = try JSONDecoder.abundance.decode(DeviceSnapshot.self, from: Data(json.utf8))
+        XCTAssertEqual(snapshot.factoryUUID, "abcdef0123456789")
+        XCTAssertEqual(snapshot.meta?.factoryUuid, "abcdef0123456789")
+    }
+
     func testSnapshotWithAbsentGroupsAndUnknownState() throws {
         let json = """
         {
