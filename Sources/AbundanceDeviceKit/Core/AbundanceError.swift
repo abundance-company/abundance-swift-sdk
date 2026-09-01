@@ -59,14 +59,19 @@ public struct DeviceError: Sendable, Equatable {
     }
 }
 
-/// Every error code the device emits. Closed today; future firmware may add
-/// codes, so unrecognized ones decode as `.unknown` instead of failing.
+/// Every error code the device emits (firmware 1.1.19). Future firmware may
+/// add codes, so unrecognized ones decode as `.unknown` instead of failing.
 public enum ErrorCode: Sendable, Hashable {
     case unauthorized
     case capabilityDenied
+    /// Reserved; never emitted by shipped firmware.
     case pairingClosed
     case notFound
+    /// Reserved; never emitted by shipped firmware.
     case restartRequired
+    /// 412 on `recording.start()` for the rest of the boot that applied a
+    /// firmware bundle; not retryable, reboot first. Firmware 1.1.16+.
+    case rebootRequired
     case segmentActive
     case recordingActive
     case sdBusy
@@ -76,14 +81,28 @@ public enum ErrorCode: Sendable, Hashable {
     case lengthRequired
     case insufficientSpace
     case joinFailed
+    /// A deletion (segment ack, log ack, discard) while Station upload owns
+    /// the session lifecycle.
     case stationEnabled
+    /// `station.join` on firmware 1.1.11+: the device only hosts its own
+    /// network. Not retryable.
+    case stationDisabled
+    /// The version-1 video route on a capture-profile-2 segment; fetch the
+    /// per-eye video or the MCAP instead.
+    case dualStream
     case shaMismatch
     case csvShaMismatch
     case framesShaMismatch
+    case leftShaMismatch
+    case rightShaMismatch
+    case mcapShaMismatch
+    /// `user_metadata.json` over 1 MiB.
+    case tooLarge
     case sdAbsent
     case cameraAbsent
     case timeNotSynced
     case validation
+    /// Reserved; never emitted by shipped firmware.
     case rateLimited
     case internalError
     case unknown(String)
@@ -95,6 +114,7 @@ public enum ErrorCode: Sendable, Hashable {
         case "pairing_closed": self = .pairingClosed
         case "not_found": self = .notFound
         case "restart_required": self = .restartRequired
+        case "reboot_required": self = .rebootRequired
         case "segment_active": self = .segmentActive
         case "recording_active": self = .recordingActive
         case "sd_busy": self = .sdBusy
@@ -105,9 +125,15 @@ public enum ErrorCode: Sendable, Hashable {
         case "insufficient_space": self = .insufficientSpace
         case "join_failed": self = .joinFailed
         case "station_enabled": self = .stationEnabled
+        case "station_disabled": self = .stationDisabled
+        case "dual_stream": self = .dualStream
         case "sha_mismatch": self = .shaMismatch
         case "csv_sha_mismatch": self = .csvShaMismatch
         case "frames_sha_mismatch": self = .framesShaMismatch
+        case "left_sha_mismatch": self = .leftShaMismatch
+        case "right_sha_mismatch": self = .rightShaMismatch
+        case "mcap_sha_mismatch": self = .mcapShaMismatch
+        case "too_large": self = .tooLarge
         case "sd_absent": self = .sdAbsent
         case "camera_absent": self = .cameraAbsent
         case "time_not_synced": self = .timeNotSynced
@@ -125,6 +151,7 @@ public enum ErrorCode: Sendable, Hashable {
         case .pairingClosed: "pairing_closed"
         case .notFound: "not_found"
         case .restartRequired: "restart_required"
+        case .rebootRequired: "reboot_required"
         case .segmentActive: "segment_active"
         case .recordingActive: "recording_active"
         case .sdBusy: "sd_busy"
@@ -135,9 +162,15 @@ public enum ErrorCode: Sendable, Hashable {
         case .insufficientSpace: "insufficient_space"
         case .joinFailed: "join_failed"
         case .stationEnabled: "station_enabled"
+        case .stationDisabled: "station_disabled"
+        case .dualStream: "dual_stream"
         case .shaMismatch: "sha_mismatch"
         case .csvShaMismatch: "csv_sha_mismatch"
         case .framesShaMismatch: "frames_sha_mismatch"
+        case .leftShaMismatch: "left_sha_mismatch"
+        case .rightShaMismatch: "right_sha_mismatch"
+        case .mcapShaMismatch: "mcap_sha_mismatch"
+        case .tooLarge: "too_large"
         case .sdAbsent: "sd_absent"
         case .cameraAbsent: "camera_absent"
         case .timeNotSynced: "time_not_synced"
@@ -145,6 +178,18 @@ public enum ErrorCode: Sendable, Hashable {
         case .rateLimited: "rate_limited"
         case .internalError: "internal"
         case .unknown(let raw): raw
+        }
+    }
+
+    /// The hash-mismatch family: the device's copy disagrees with the hash
+    /// you sent; `details` carries `expected` and `got`.
+    public var isHashMismatch: Bool {
+        switch self {
+        case .shaMismatch, .csvShaMismatch, .framesShaMismatch,
+             .leftShaMismatch, .rightShaMismatch, .mcapShaMismatch:
+            true
+        default:
+            false
         }
     }
 }

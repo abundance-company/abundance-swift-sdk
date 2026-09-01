@@ -175,6 +175,15 @@ struct UplinkView: View {
                     .font(AbundanceFont.caption)
                     .foregroundStyle(theme.textTertiary)
                     .padding(.bottom, AbundanceSpacing.sm)
+                if !store.supportsStationJoin {
+                    // 1.1.11+: the two Wi-Fi interfaces share one radio and
+                    // an uplink would drag the SoftAP onto its channel, so
+                    // the device refuses joins outright (409 station_disabled).
+                    Text("This firmware hosts the camera's own network only. Joining an uplink is disabled, so Station upload cannot run; scanning and forgetting still work.")
+                        .font(AbundanceFont.caption)
+                        .foregroundStyle(theme.textDanger)
+                        .padding(.bottom, AbundanceSpacing.sm)
+                }
                 if let networks {
                     if networks.isEmpty {
                         Text("Nothing in range.")
@@ -202,14 +211,14 @@ struct UplinkView: View {
                                 }
                             }
                         }
-                        .disabled(busySSID != nil)
+                        .disabled(busySSID != nil || !store.supportsStationJoin)
                     }
                 }
                 Button("Other network…") { joinTarget = JoinTarget(ssid: "") }
                     .font(AbundanceFont.label)
                     .foregroundStyle(theme.textAccentOcean)
                     .padding(.top, AbundanceSpacing.xxs)
-                    .disabled(busySSID != nil)
+                    .disabled(busySSID != nil || !store.supportsStationJoin)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -271,9 +280,15 @@ struct UplinkView: View {
             if await recoveredJoin(device: device, targetSSID: ssid) {
                 return nil
             }
-            if case AbundanceError.device(let deviceError) = error,
-               deviceError.code == .joinFailed {
-                return "Join failed — wrong password or out of range. Nothing was saved."
+            if case AbundanceError.device(let deviceError) = error {
+                switch deviceError.code {
+                case .joinFailed:
+                    return "Join failed: wrong password or out of range. Nothing was saved."
+                case .stationDisabled:
+                    return "Joining is disabled on firmware 1.1.11 and later; the camera only hosts its own network."
+                default:
+                    break
+                }
             }
             return DeviceStore.describe(error)
         }

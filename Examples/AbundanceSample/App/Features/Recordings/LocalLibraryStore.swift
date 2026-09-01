@@ -1,12 +1,18 @@
 import Foundation
 import UIKit
 
-/// A downloaded recording session on this phone: one folder of `.ts` clips
-/// (plus their IMU CSVs) under Documents/Recordings.
+/// A downloaded recording session on this phone: one folder under
+/// Documents/Recordings holding either `.ts` clips plus their CSVs (firmware
+/// 1.0.x, or a 1.1.x session saved before the device retired its sources) or
+/// one `.mcap` dataset per segment (what a fielded 1.1.x device serves).
 struct LocalRecording: Identifiable, Equatable, Sendable {
     let id: String
     let directory: URL
+    /// Playable `.ts` clips.
     let clipCount: Int
+    /// MCAP datasets; per-eye H.265 video, IMU, and audio inside. The sample
+    /// has no MCAP reader, so these sessions list but do not play.
+    let datasetCount: Int
     let totalBytes: Int64
     /// Summed clip durations from their PCR clocks; nil when unreadable.
     let durationSeconds: Double?
@@ -16,6 +22,8 @@ struct LocalRecording: Identifiable, Equatable, Sendable {
         guard let startDate else { return "Session \(id.prefix(12))" }
         return startDate.formatted(date: .abbreviated, time: .shortened)
     }
+
+    var isPlayable: Bool { clipCount > 0 }
 }
 
 /// The phone-side recordings library. Owns the Documents/Recordings tree the
@@ -80,7 +88,8 @@ final class LocalLibraryStore {
     /// works for HLS — so requests are chained one at a time.
     func requestThumbnail(for recording: LocalRecording) {
         let id = recording.id
-        guard thumbnails[id] == nil, !thumbnailsRequested.contains(id) else { return }
+        // A dataset-only session has no playlist to capture a frame from.
+        guard recording.isPlayable, thumbnails[id] == nil, !thumbnailsRequested.contains(id) else { return }
         thumbnailsRequested.insert(id)
 
         if let cached = UIImage(contentsOfFile: Self.thumbnailURL(for: id).path) {
@@ -129,10 +138,12 @@ final class LocalLibraryStore {
 
             let clips = files.filter { $0.pathExtension == "ts" }
                 .sorted { segmentIndex($0.lastPathComponent) < segmentIndex($1.lastPathComponent) }
-            guard !clips.isEmpty else { continue }
+            let datasets = files.filter { $0.pathExtension == "mcap" }
+            // A folder with neither is a manifest-only or failed download.
+            guard !clips.isEmpty || !datasets.isEmpty else { continue }
 
             var totalBytes: Int64 = 0
-            for f in files where ["ts", "csv"].contains(f.pathExtension) {
+            for f in files where ["ts", "mcap", "csv", "pcm"].contains(f.pathExtension) {
                 totalBytes += Int64((try? f.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
             }
 
@@ -148,15 +159,18 @@ final class LocalLibraryStore {
                 }
             }
             let known = durations.compactMap { $0 }
-            let total: Double? = known.count == clips.count ? known.reduce(0, +) : nil
+            let total: Double? = !clips.isEmpty && known.count == clips.count ? known.reduce(0, +) : nil
 
-            writePlaylistIfChanged(in: dir, clips: clips, durations: durations)
+            if !clips.isEmpty {
+                writePlaylistIfChanged(in: dir, clips: clips, durations: durations)
+            }
 
             let id = dir.lastPathComponent
             out.append(LocalRecording(
                 id: id,
                 directory: dir,
                 clipCount: clips.count,
+                datasetCount: datasets.count,
                 totalBytes: totalBytes,
                 durationSeconds: total,
                 startDate: sessionDate(id: id, directory: dir)

@@ -31,8 +31,8 @@ public struct RecordingControl: Sendable {
         return RecordingChange(changed: wire.changed, state: RecordingState(wire.state))
     }
 
-    /// Closing anchors first — they close the clock fit that dates every
-    /// timestamp in the session — then `POST /v1/recording/stop`. The device
+    /// Closing anchors first (they close the clock fit that dates every
+    /// timestamp in the session), then `POST /v1/recording/stop`. The device
     /// converts and publishes on its own afterwards: watch `telemetry` events
     /// for progress and `sessionPublished` for done.
     @discardableResult
@@ -41,6 +41,31 @@ public struct RecordingControl: Sendable {
         await clock.syncBestEffort()
         let wire: WireRecordingChange = try await connection.post("/v1/recording/stop")
         return RecordingChange(changed: wire.changed, state: RecordingState(wire.state))
+    }
+
+    /// Attaches your own annotation document to a session
+    /// (`PUT /v1/recordings/{id}/logs/user_metadata.json`). Firmware 1.1.0+.
+    ///
+    /// `json` must be one JSON object, at most 1 MiB; its schema is between
+    /// your app and your backend, the device stores it opaquely. Send it as
+    /// often as you like while the session records or after it stops, the
+    /// last write wins. The device offers it for offload like any other
+    /// session log (3 s after the last write), mirrors it beside
+    /// `session-manifest.json` on the card, and from 1.1.9 embeds it in every
+    /// segment MCAP as a `user_metadata` metadata record.
+    ///
+    /// The session id comes from `DeviceSnapshot.recording.sessionId` once
+    /// the device reports it; before that the call is `.device(.notFound)`.
+    /// A non-object body is `.device(.validation)`; over 1 MiB is
+    /// `.device(.tooLarge)`.
+    @discardableResult
+    public func attachUserMetadata(to sessionID: String, json: Data) async throws -> LogArtifact {
+        let escaped = sessionID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionID
+        return try await connection.upload(
+            "/v1/recordings/\(escaped)/logs/user_metadata.json",
+            payload: json,
+            headers: ["Content-Type": "application/json"]
+        )
     }
 }
 

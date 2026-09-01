@@ -3,8 +3,8 @@ import CoreMedia
 import AbundanceDeviceKit
 
 /// Drives the live preview from the SDK's primitives: `preview.nalUnits()`
-/// (raw ABPV frames) → `H264SampleBufferAssembler` (CMSampleBuffers) →
-/// `SampleBufferVideoView`. The viewfinder auto-starts it whenever the camera
+/// (raw ABPV NAL units, H.265 or H.264) → `PreviewSampleBufferAssembler`
+/// (CMSampleBuffers) → `SampleBufferVideoView`. The viewfinder auto-starts it whenever the camera
 /// screen is visible and the device can serve it. start()/stop() are
 /// idempotent.
 ///
@@ -103,20 +103,22 @@ final class PreviewModel {
         guard let preview = makeStream() else {
             return .fatal("Not connected to the camera — try re-pairing.")
         }
-        // Fresh assembler per connection: every (re)connect starts at SPS/PPS+IDR.
-        let assembler = H264SampleBufferAssembler()
+        // Fresh assembler per connection: every (re)connect starts at
+        // parameter sets + keyframe.
+        let assembler = PreviewSampleBufferAssembler()
         var streamed = false
         do {
             for try await nal in preview.nalUnits() {
                 if Task.isCancelled { return .retriable(streamed: streamed) }
                 lastDataAt = .now
-                let frame: H264SampleBufferAssembler.Frame?
+                let frame: PreviewSampleBufferAssembler.Frame?
                 do {
                     frame = try assembler.consume(nal)
                 } catch {
                     // Mid-join slice or a torn parameter set: the device
-                    // resends SPS/PPS before every IDR, so resync there.
-                    assembler.resetToNextIDR()
+                    // resends its parameter sets before every keyframe, so
+                    // resync there.
+                    assembler.resetToNextKeyframe()
                     continue
                 }
                 guard let frame else { continue }
@@ -129,11 +131,11 @@ final class PreviewModel {
                     streamed = true
                     if phase != .streaming { phase = .streaming }
                 case .needsKeyframe:
-                    assembler.resetToNextIDR()
+                    assembler.resetToNextKeyframe()
                 case .failed:
                     consecutiveDecodeFailures += 1
                     videoView.flush(clearingImage: false)
-                    assembler.resetToNextIDR()
+                    assembler.resetToNextKeyframe()
                     if consecutiveDecodeFailures >= 3 {
                         return .fatal("Video decoding failed.")
                     }

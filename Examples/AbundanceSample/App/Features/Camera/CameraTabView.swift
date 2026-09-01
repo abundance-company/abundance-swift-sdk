@@ -341,15 +341,25 @@ struct CameraView: View {
     /// reports these in every snapshot; the app's job is to say them plainly.
     private enum Issue {
         case unreachable
+        /// Firmware 1.1.16+: the boot that applied an update refuses to
+        /// record until the camera reboots once more.
+        case rebootRequired(installed: String?)
         case noCamera
         case noSD
+        /// Firmware 1.1.18+: the storage watchdog stopped the session and
+        /// parked the recorder until space is freed.
+        case storageParked(String)
         case recordingError(String)
     }
 
     private var issue: Issue? {
         guard store.isConnected else { return .unreachable }
+        if store.rebootRequired { return .rebootRequired(installed: store.snapshot?.update?.installedVersion) }
         if store.snapshot?.cameraState == .absent { return .noCamera }
         if sdMissing { return .noSD }
+        if store.storageParked {
+            return .storageParked(store.snapshot?.recording?.errorMsg ?? "The camera is out of recording space.")
+        }
         if store.snapshot?.recordingState == .error {
             return .recordingError(store.snapshot?.recording?.errorMsg ?? "The camera reported a recording error.")
         }
@@ -369,16 +379,22 @@ struct CameraView: View {
             case .unreachable:
                 return ("wifi.exclamationmark", "Camera isn't reachable",
                         "Join the camera's Wi-Fi (A4-Abundance-…) and stay on it.")
+            case .rebootRequired(let installed):
+                return ("arrow.triangle.2.circlepath", "Reboot to finish the update",
+                        "Firmware \(installed ?? "update") is installed, but this boot still runs mixed code. Recording is refused until the camera reboots once.")
             case .noCamera:
                 return ("video.slash.fill", "Camera module isn't connected",
                         "Plug the USB camera into the device.")
             case .noSD:
                 return ("sdcard", "SD card isn't inserted",
                         "Insert an SD card into the device to record.")
+            case .storageParked(let message):
+                return ("externaldrive.badge.exclamationmark", "Out of recording space", message)
             case .recordingError(let message):
                 return ("exclamationmark.triangle.fill", "Recording error", message)
             }
         }()
+        let offersReboot: Bool = { if case .rebootRequired = issue { return true } else { return false } }()
         return HStack(alignment: .top, spacing: AbundanceSpacing.sm) {
             Image(systemName: icon)
                 .font(.system(size: 15, weight: .semibold))
@@ -392,6 +408,14 @@ struct CameraView: View {
                 Text(detail)
                     .font(AbundanceFont.caption)
                     .foregroundStyle(theme.textTertiary)
+                if offersReboot {
+                    // `maintenance.reboot()` answers before the reboot fires;
+                    // the radar reconnects as it would after any power cycle.
+                    Button("Reboot camera") { Task { await store.reboot() } }
+                        .font(AbundanceFont.label)
+                        .foregroundStyle(theme.textAccentOcean)
+                        .padding(.top, AbundanceSpacing.xxs)
+                }
             }
             Spacer(minLength: 0)
         }
@@ -441,6 +465,8 @@ struct CameraView: View {
 
     private func recordDisabled(_ phase: DeviceStore.RecordPhase) -> Bool {
         guard store.isConnected, !sdMissing else { return true }
+        // The device would answer 412 reboot_required; the banner says why.
+        if store.rebootRequired, phase != .recording { return true }
         switch phase {
         case .starting, .stopping: return true
         case .idle, .error, .unknown:

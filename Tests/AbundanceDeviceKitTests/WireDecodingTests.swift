@@ -163,8 +163,151 @@ final class WireDecodingTests: XCTestCase {
         XCTAssertEqual(manifest.nanopiFirmwareVersion, "1.0.15")
         XCTAssertEqual(manifest.videoBitrateMbps, 16)
         XCTAssertEqual(manifest.segments.count, 1)
-        XCTAssertEqual(manifest.segments[0].video.sizeBytes, 241_594_368)
-        XCTAssertEqual(manifest.segments[0].frames.sha256, "5e2d")
+        XCTAssertEqual(manifest.segments[0].video?.sizeBytes, 241_594_368)
+        XCTAssertEqual(manifest.segments[0].frames?.sha256, "5e2d")
+        XCTAssertEqual(manifest.segments[0].kind, .legacy)
+        XCTAssertNil(manifest.captureProfile)
+        XCTAssertFalse(manifest.artifactsRetired)
+        XCTAssertNil(manifest.audio)
+        XCTAssertEqual(manifest.captureHealth, .unknown)
+    }
+
+    func testManifestV2DualDecode() throws {
+        let json = """
+        {
+          "version": 2, "capture_profile": 2, "state": "published", "session_id": "s000099_47p78o",
+          "device_id": "7f3c1e2a-9b4d-4c6e-8a15-2d9f0b7c4e21", "factory_uuid": "abcdef0123456789",
+          "camera_firmware_version": "NORI-CAM-0001", "nanopi_firmware_version": "1.1.19",
+          "recovered": false, "dropped_segment_indices": null,
+          "utc_accuracy_ns": 2213000, "absolute_uvc_latency_calibrated": true, "imu_time_offset_ns": -5400000,
+          "video_bitrate_mbps": 5, "capture_health": "pass",
+          "audio": { "name": "s000099_47p78o_audio.pcm", "size_bytes": 23040000, "sha256": "a0" },
+          "segments": [
+            { "index": 0,
+              "video_left":  { "name": "s000099_47p78o_00000_left.ts",  "size_bytes": 75000000, "sha256": "l0" },
+              "video_right": { "name": "s000099_47p78o_00000_right.ts", "size_bytes": 74000000, "sha256": "r0" },
+              "mcap":        { "name": "s000099_47p78o_00000.mcap",     "size_bytes": 172000000, "sha256": "m0" },
+              "imu":         { "name": "s000099_47p78o_00000.csv",      "size_bytes": 3962144, "sha256": "i0" },
+              "frames":      { "name": "s000099_47p78o_00000_frames.csv", "size_bytes": 148262, "sha256": "f0" } }
+          ]
+        }
+        """
+        let manifest = try JSONDecoder.abundance.decode(RecordingManifest.self, from: Data(json.utf8))
+        XCTAssertEqual(manifest.version, 2)
+        XCTAssertEqual(manifest.captureProfile, 2)
+        XCTAssertEqual(manifest.captureHealth, .pass)
+        XCTAssertEqual(manifest.droppedSegmentIndices, [])
+        XCTAssertEqual(manifest.audio?.name, "s000099_47p78o_audio.pcm")
+        XCTAssertFalse(manifest.artifactsRetired)
+        let segment = manifest.segments[0]
+        XCTAssertEqual(segment.kind, .dual)
+        XCTAssertNil(segment.video)
+        XCTAssertEqual(segment.mcap?.sha256, "m0")
+        XCTAssertEqual(segment.artifacts.map(\.role), [.videoLeft, .videoRight, .mcap, .imu, .frames])
+        XCTAssertEqual(segment.totalBytes, 75_000_000 + 74_000_000 + 172_000_000 + 3_962_144 + 148_262)
+    }
+
+    func testManifestV2RetiredDecode() throws {
+        // What a fielded 1.1.x device serves in steady state: one MCAP per
+        // segment and nothing else.
+        let json = """
+        {
+          "version": 2, "capture_profile": 2, "artifacts_retired": true, "state": "published",
+          "session_id": "s000099_47p78o",
+          "device_id": "7f3c1e2a", "factory_uuid": "abcdef0123456789",
+          "camera_firmware_version": "NORI-CAM-0001", "nanopi_firmware_version": "1.1.19",
+          "recovered": true, "dropped_segment_indices": [2],
+          "utc_accuracy_ns": 2213000, "absolute_uvc_latency_calibrated": true, "imu_time_offset_ns": -5400000,
+          "video_bitrate_mbps": 5, "capture_health": "fail",
+          "segments": [
+            { "index": 0, "mcap": { "name": "s000099_47p78o_00000.mcap", "size_bytes": 172000000, "sha256": "m0" } },
+            { "index": 1, "mcap": { "name": "s000099_47p78o_00001.mcap", "size_bytes": 171000000, "sha256": "m1" } }
+          ]
+        }
+        """
+        let manifest = try JSONDecoder.abundance.decode(RecordingManifest.self, from: Data(json.utf8))
+        XCTAssertTrue(manifest.artifactsRetired)
+        XCTAssertTrue(manifest.recovered)
+        XCTAssertEqual(manifest.droppedSegmentIndices, [2])
+        XCTAssertEqual(manifest.captureHealth, .fail)
+        XCTAssertNil(manifest.audio)
+        XCTAssertEqual(manifest.segments.map(\.kind), [.retired, .retired])
+        XCTAssertEqual(manifest.segments[1].artifacts.map(\.role), [.mcap])
+        XCTAssertNil(manifest.segments[0].imu)
+    }
+
+    func testManifestVideoBitrateOptionalOnOldFirmware() throws {
+        let json = """
+        { "version": 1, "state": "published", "session_id": "s000001_aaaaaa",
+          "device_id": "d", "factory_uuid": "f", "camera_firmware_version": "c", "nanopi_firmware_version": "1.0.6",
+          "recovered": false, "dropped_segment_indices": [], "utc_accuracy_ns": 1,
+          "absolute_uvc_latency_calibrated": false, "imu_time_offset_ns": 0, "segments": [] }
+        """
+        let manifest = try JSONDecoder.abundance.decode(RecordingManifest.self, from: Data(json.utf8))
+        XCTAssertNil(manifest.videoBitrateMbps)
+    }
+
+    func testUnrecognizedSegmentShapeHasNoKind() {
+        // A future combination must not be guessed into an ack proof.
+        let odd = SegmentInfo(index: 3, mcap: ArtifactRef(name: "m", sizeBytes: 1, sha256: "m"),
+                              imu: ArtifactRef(name: "i", sizeBytes: 1, sha256: "i"))
+        XCTAssertNil(odd.kind)
+    }
+
+    // MARK: - 1.1.x snapshot additions
+
+    func testSnapshotRebootRequiredAndStaging() throws {
+        let json = """
+        {
+          "meta": { "boot_id": "b", "device_uptime_s": 120.5, "time_synced": true },
+          "storage": {
+            "record_target": "/mnt/sdcard/recordings",
+            "volumes": [ { "mountpoint": "/mnt/sdcard", "mounted": true, "total_bytes": 1, "free_bytes": 1, "used_bytes": 0, "used_pct": 0 } ],
+            "staging": { "path": "/var/lib/abundance/recordings", "total_bytes": 55000000000, "free_bytes": 9000000000,
+                         "used_pct": 83.6, "backlog_bytes": 44000000000, "stranded_bytes": 44000000000, "oldest_stranded_s": 432000 }
+          },
+          "recording": { "state": "idle", "available": false, "segment_seconds": 120, "segments_on_disk": 0,
+                         "error_code": "storage_parked", "error_msg": "recording parked until storage frees up: sd_budget",
+                         "halt_reason": "sd_budget" },
+          "update": { "reboot_required": true, "previous_version": "1.1.18", "installed_version": "1.1.19" }
+        }
+        """
+        let snapshot = try JSONDecoder.abundance.decode(DeviceSnapshot.self, from: Data(json.utf8))
+        XCTAssertTrue(snapshot.rebootRequired)
+        XCTAssertEqual(snapshot.update?.installedVersion, "1.1.19")
+        XCTAssertEqual(snapshot.storage?.staging?.strandedBytes, 44_000_000_000)
+        XCTAssertEqual(snapshot.storage?.staging?.oldestStrandedS, 432_000)
+        XCTAssertEqual(snapshot.recordingErrorCode, .storageParked)
+        XCTAssertEqual(snapshot.haltReason, .sdBudget)
+
+        let plain = try JSONDecoder.abundance.decode(
+            DeviceSnapshot.self,
+            from: Data(#"{"meta":{"boot_id":"b","device_uptime_s":1,"time_synced":true}}"#.utf8)
+        )
+        XCTAssertFalse(plain.rebootRequired)
+        XCTAssertNil(plain.haltReason)
+        XCTAssertNil(plain.recordingErrorCode)
+    }
+
+    func testNewErrorCodesRoundtrip() {
+        let pairs: [(String, ErrorCode)] = [
+            ("reboot_required", .rebootRequired), ("station_disabled", .stationDisabled),
+            ("dual_stream", .dualStream), ("left_sha_mismatch", .leftShaMismatch),
+            ("right_sha_mismatch", .rightShaMismatch), ("mcap_sha_mismatch", .mcapShaMismatch),
+            ("too_large", .tooLarge),
+        ]
+        for (raw, code) in pairs {
+            XCTAssertEqual(ErrorCode(raw), code)
+            XCTAssertEqual(code.rawValue, raw)
+        }
+        XCTAssertTrue(ErrorCode.mcapShaMismatch.isHashMismatch)
+        XCTAssertFalse(ErrorCode.rebootRequired.isHashMismatch)
+    }
+
+    func testSegmentReadyNudgeOnV2Segment() throws {
+        let line = #"{"v":1,"seq":9,"ts":1.0,"data":{"type":"segment_ready","segment":{"session":"s000099_47p78o","index":4,"video":{"name":"","size_bytes":0,"sha256":""},"imu":{"name":"s000099_47p78o_00004.csv","size_bytes":2,"sha256":"bb"},"frames":{"name":"s000099_47p78o_00004_frames.csv","size_bytes":3,"sha256":"cc"}}}}"#
+        let frame = try JSONDecoder.abundance.decode(Envelope<LiveFrame>.self, from: Data(line.utf8)).data
+        XCTAssertEqual(frame.segment?.isNudgeOnly, true)
     }
 
     // MARK: - Time anchor (fpga_ns vs monotonic_ns)
@@ -236,6 +379,120 @@ final class WireDecodingTests: XCTestCase {
         XCTAssertEqual(SessionState(response.recordings[0].state), .ready)
         XCTAssertEqual(SessionState(response.recordings[1].state), .incomplete)
         XCTAssertEqual(response.recordings[1].reason, "session has no publishable segments")
+    }
+
+    func testRecordingsListDrainingAndStandalone() async throws {
+        StationURLProtocol.handler = { _ in
+            (200, Data("""
+            { "recordings": [
+                { "id": "s000099_47p78o", "segment_count": 3, "total_bytes": 700000000, "state": "incomplete",
+                  "reason": "dataset (mcap) files not built yet; retry shortly", "segments_drained": 1, "drained_bytes": 172000000 },
+                { "id": "s000098_zzzzzz", "segment_count": 0, "total_bytes": 5, "state": "incomplete",
+                  "reason": "standalone device-clock session; not offloadable \u{2014} retrieve via SD card" },
+                { "id": "s000097_yyyyyy", "segment_count": 2, "total_bytes": 340000000, "state": "ready" } ] }
+            """.utf8))
+        }
+        let sessions = try await SessionOffload(connection: testConnection()).list()
+        XCTAssertTrue(sessions[0].isDraining)
+        XCTAssertEqual(sessions[0].segmentsDrained, 1)
+        XCTAssertEqual(sessions[0].drainedBytes, 172_000_000)
+        XCTAssertTrue(sessions[1].isStandalone)
+        XCTAssertFalse(sessions[1].isDraining)
+        XCTAssertEqual(sessions[2].state, .ready)
+        XCTAssertNil(sessions[2].segmentsDrained)
+    }
+
+    func testLogsListingNullDecodesEmpty() async throws {
+        StationURLProtocol.handler = { _ in (200, Data(#"{"id":"s000099_47p78o","logs":null}"#.utf8)) }
+        let logs = try await SessionOffload(connection: testConnection()).logs("s000099_47p78o")
+        XCTAssertEqual(logs, [])
+    }
+
+    // MARK: - Ack proofs on the wire
+
+    func testAckSendsProofForEachSegmentKind() async throws {
+        let mcap = ArtifactRef(name: "m.mcap", sizeBytes: 1, sha256: "m0")
+        let cases: [(SegmentInfo, String)] = [
+            (SegmentInfo(index: 0,
+                         video: ArtifactRef(name: "v.ts", sizeBytes: 1, sha256: "v0"),
+                         imu: ArtifactRef(name: "i.csv", sizeBytes: 1, sha256: "i0"),
+                         frames: ArtifactRef(name: "f.csv", sizeBytes: 1, sha256: "f0")),
+             "/v1/recordings/s000042_k3x9qz/segments/0?sha256=v0&csv_sha256=i0&frames_sha256=f0"),
+            (SegmentInfo(index: 1,
+                         videoLeft: ArtifactRef(name: "l.ts", sizeBytes: 1, sha256: "l1"),
+                         videoRight: ArtifactRef(name: "r.ts", sizeBytes: 1, sha256: "r1"),
+                         mcap: mcap,
+                         imu: ArtifactRef(name: "i.csv", sizeBytes: 1, sha256: "i1"),
+                         frames: ArtifactRef(name: "f.csv", sizeBytes: 1, sha256: "f1")),
+             "/v1/recordings/s000042_k3x9qz/segments/1?left_sha256=l1&right_sha256=r1&mcap_sha256=m0&csv_sha256=i1&frames_sha256=f1"),
+            (SegmentInfo(index: 2, mcap: mcap),
+             "/v1/recordings/s000042_k3x9qz/segments/2?mcap_sha256=m0"),
+        ]
+        for (segment, expectedPath) in cases {
+            StationURLProtocol.handler = { request in
+                XCTAssertEqual(request.httpMethod, "DELETE")
+                XCTAssertEqual(request.url?.absoluteString, "http://device.test" + expectedPath)
+                return (200, Data(#"{"acked":true}"#.utf8))
+            }
+            try await SessionOffload(connection: testConnection()).ack("s000042_k3x9qz", segment: segment)
+        }
+    }
+
+    func testAckRefusesUnrecognizedSegment() async {
+        StationURLProtocol.handler = { _ in
+            XCTFail("no request should be sent for an unrecognized segment")
+            return (500, Data())
+        }
+        let odd = SegmentInfo(index: 3, mcap: ArtifactRef(name: "m", sizeBytes: 1, sha256: "m"),
+                              frames: ArtifactRef(name: "f", sizeBytes: 1, sha256: "f"))
+        do {
+            try await SessionOffload(connection: testConnection()).ack("s000042_k3x9qz", segment: odd)
+            XCTFail("expected a decoding error")
+        } catch AbundanceError.decoding {
+            // expected
+        } catch {
+            XCTFail("unexpected error \(error)")
+        }
+    }
+
+    func testArtifactRoutesPerRole() {
+        let offload = SessionOffload(connection: testConnection())
+        XCTAssertEqual(offload.path(for: .video, session: "s1", index: 4), "/v1/recordings/s1/segments/4")
+        XCTAssertEqual(offload.path(for: .videoLeft, session: "s1", index: 4), "/v1/recordings/s1/segments/4/video/left")
+        XCTAssertEqual(offload.path(for: .videoRight, session: "s1", index: 4), "/v1/recordings/s1/segments/4/video/right")
+        XCTAssertEqual(offload.path(for: .mcap, session: "s1", index: 4), "/v1/recordings/s1/segments/4/mcap")
+        XCTAssertEqual(offload.path(for: .imu, session: "s1", index: 4), "/v1/recordings/s1/segments/4/imu")
+        XCTAssertEqual(offload.path(for: .frames, session: "s1", index: 4), "/v1/recordings/s1/segments/4/frames")
+        XCTAssertEqual(offload.path(for: .audio, session: "s1", index: 4), "/v1/recordings/s1/audio")
+    }
+
+    // MARK: - User metadata
+
+    func testAttachUserMetadataPutsJSONWithLength() async throws {
+        let document = Data(#"{"version":1,"operator_id":"op-7"}"#.utf8)
+        StationURLProtocol.handler = { request in
+            XCTAssertEqual(request.httpMethod, "PUT")
+            XCTAssertEqual(request.url?.absoluteString, "http://device.test/v1/recordings/s000042_k3x9qz/logs/user_metadata.json")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Length"), String(document.count))
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Bundle-Signature"), nil)
+            return (200, Data(#"{"name":"user_metadata.json","size_bytes":34,"sha256":"ab"}"#.utf8))
+        }
+        let connection = testConnection()
+        let control = RecordingControl(connection: connection, time: TimeSync(connection: connection))
+        let receipt = try await control.attachUserMetadata(to: "s000042_k3x9qz", json: document)
+        XCTAssertEqual(receipt.name, "user_metadata.json")
+        XCTAssertEqual(receipt.sizeBytes, 34)
+    }
+
+    private func testConnection() -> DeviceConnection {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StationURLProtocol.self]
+        return DeviceConnection(
+            baseURL: URL(string: "http://device.test")!,
+            token: "token",
+            session: URLSession(configuration: configuration)
+        )
     }
 
     func testStorageBreakdown() throws {
@@ -362,7 +619,8 @@ final class WireDecodingTests: XCTestCase {
 
     // MARK: - Capture settings
 
-    func testDeviceSettingsDecode() throws {
+    func testDeviceSettingsDecodeEarly110Shape() throws {
+        // The first 1.1.0 builds: no PWM, no AE knobs, the old ranges.
         let json = """
         {
           "anti_flicker_hz": 50,
@@ -379,34 +637,63 @@ final class WireDecodingTests: XCTestCase {
         )
         XCTAssertEqual(settings.antiFlickerHz, .hz50)
         XCTAssertEqual(settings.videoBitrateMbps, 16)
+        XCTAssertFalse(settings.pwmMitigation)
+        XCTAssertNil(settings.autoExposure)
+        XCTAssertEqual(settings.aePinned, [])
+        XCTAssertEqual(settings.accepted?.videoBitrateMbps, AcceptedRange(min: 4, max: 20))
+        XCTAssertNil(settings.accepted?.pwmMitigationRequiresAntiFlickerHz)
     }
 
-    func testDeviceSettingsRoundtrip() throws {
+    func testDeviceSettingsDecode1119Shape() throws {
         let json = """
         {
-          "anti_flicker_hz": 60,
-          "video_bitrate_mbps": 8,
+          "anti_flicker_hz": 50, "video_bitrate_mbps": 5, "pwm_mitigation": true,
+          "ae_pinned": ["ae_target_luma", "ae_future_knob"],
+          "ae_target_luma": 95, "ae_deadband": 4, "ae_damping": 0.7, "ae_full_jump_ratio": 2,
+          "ae_full_jump_rest_s": 2, "ae_apply_latency_s": 0.35, "ae_min_actuation_gap_s": 0.35,
+          "ae_hold_reapply_s": 2, "ae_highlight_trim": 0.1,
           "accepted": {
             "anti_flicker_hz": [50, 60],
-            "video_bitrate_mbps": { "min": 4, "max": 20 }
+            "video_bitrate_mbps": { "min": 2, "max": 10 },
+            "pwm_mitigation": { "values": [false, true], "requires_anti_flicker_hz": 50 },
+            "ae_target_luma": { "min": 16, "max": 235 }, "ae_deadband": { "min": 0.5, "max": 60 },
+            "ae_damping": { "min": 0.05, "max": 1 }, "ae_full_jump_ratio": { "min": 1, "max": 50 },
+            "ae_full_jump_rest_s": { "min": 0, "max": 60 }, "ae_apply_latency_s": { "min": 0, "max": 10 },
+            "ae_min_actuation_gap_s": { "min": 0, "max": 10 }, "ae_hold_reapply_s": { "min": 0, "max": 600 },
+            "ae_highlight_trim": { "min": 0, "max": 0.9 }
           }
         }
         """
-        let settings = try JSONDecoder.abundance.decode(
-            DeviceSettings.self,
-            from: Data(json.utf8)
-        )
-        XCTAssertEqual(settings.antiFlickerHz, .hz60)
-        XCTAssertEqual(settings.videoBitrateMbps, 8)
+        let settings = try JSONDecoder.abundance.decode(DeviceSettings.self, from: Data(json.utf8))
+        XCTAssertEqual(settings.videoBitrateMbps, 5)
+        XCTAssertTrue(settings.pwmMitigation)
+        // An unknown pinned name is dropped, not fatal.
+        XCTAssertEqual(settings.aePinned, [.targetLuma])
+        XCTAssertEqual(settings.autoExposure?.targetLuma, 95)
+        XCTAssertEqual(settings.autoExposure?[.holdReapplySeconds], 2)
+        XCTAssertEqual(settings.accepted?.videoBitrateMbps, AcceptedRange(min: 2, max: 10))
+        XCTAssertEqual(settings.accepted?.pwmMitigationRequiresAntiFlickerHz, 50)
+        XCTAssertEqual(settings.accepted?.autoExposure[.highlightTrim], AcceptedRange(min: 0, max: 0.9))
+        XCTAssertEqual(settings.accepted?.autoExposure.count, 9)
+    }
 
-        let encoded = try JSONEncoder.abundance.encode(settings)
-        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    func testDeviceSettingsPatchEncodesOnlyWhatIsSet() throws {
+        var patch = DeviceSettingsPatch(antiFlickerHz: .hz60, videoBitrateMbps: 8)
+        patch.set(.fullJumpRestSeconds, to: 3)
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder.abundance.encode(patch)) as? [String: Any]
+        )
         XCTAssertEqual(object["anti_flicker_hz"] as? Int, 60)
         XCTAssertEqual(object["video_bitrate_mbps"] as? Int, 8)
-        XCTAssertEqual(
-            try JSONDecoder.abundance.decode(DeviceSettings.self, from: encoded),
-            settings
+        XCTAssertEqual(object["ae_full_jump_rest_s"] as? Double, 3)
+        XCTAssertEqual(Set(object.keys), ["anti_flicker_hz", "video_bitrate_mbps", "ae_full_jump_rest_s"])
+
+        let reset = DeviceSettingsPatch(aeReset: [.targetLuma, .damping])
+        let resetObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder.abundance.encode(reset)) as? [String: Any]
         )
+        XCTAssertEqual(resetObject["ae_reset"] as? [String], ["ae_target_luma", "ae_damping"])
+        XCTAssertEqual(resetObject.count, 1)
     }
 }
 

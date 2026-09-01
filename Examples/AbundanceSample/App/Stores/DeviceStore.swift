@@ -75,9 +75,34 @@ final class DeviceStore {
 
     /// Station ships in firmware 1.1.0; the endpoints 404 below that.
     var supportsStation: Bool {
-        let version = device?.firmwareVersion.split(separator: ".").compactMap { Int($0) } ?? []
-        guard version.count >= 2 else { return false }
-        return version[0] > 1 || (version[0] == 1 && version[1] >= 1)
+        FirmwareVersion(device?.firmwareVersion ?? "0") >= FirmwareVersion("1.1.0")
+    }
+
+    /// Joining an uplink is refused (`409 station_disabled`) from 1.1.11 on:
+    /// the camera only hosts its own network. Scan, forget, and the upload
+    /// target still work, but nothing can upload without an uplink.
+    var supportsStationJoin: Bool {
+        supportsStation && FirmwareVersion(device?.firmwareVersion ?? "0") < FirmwareVersion("1.1.11")
+    }
+
+    /// The boot that applied a firmware bundle refuses to record until the
+    /// camera reboots once more (firmware 1.1.16+).
+    var rebootRequired: Bool { snapshot?.rebootRequired ?? false }
+
+    /// Storage watchdog parked the recorder (firmware 1.1.18+); clears once
+    /// space is freed on the card or the staging volume.
+    var storageParked: Bool { snapshot?.recordingErrorCode == .storageParked }
+
+    /// `maintenance.reboot()`; the reply lands before the reboot fires, so
+    /// what follows is an ordinary reconnect.
+    func reboot() async {
+        guard let device else { return }
+        note = nil
+        do {
+            try await device.maintenance.reboot()
+        } catch {
+            note = Self.describe(error)
+        }
     }
 
     /// Station upload owns offload while enabled: the device rejects deletion
@@ -404,7 +429,16 @@ final class DeviceStore {
         guard let sdkError = error as? AbundanceError else { return error.localizedDescription }
         switch sdkError {
         case .device(let e):
-            return e.message
+            switch e.code {
+            case .rebootRequired:
+                return "The camera finished a firmware update and needs one reboot before it can record."
+            case .stationDisabled:
+                return "This firmware only hosts the camera's own network; joining an uplink is disabled."
+            case .dualStream:
+                return "This session is a stereo dataset; the app needs the MCAP, not the legacy clip."
+            default:
+                return e.message
+            }
         case .transport:
             return "Couldn't reach the camera — join its Wi-Fi (A4-Abundance-…) and stay on it."
         case .unexpectedStatus(let status):

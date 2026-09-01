@@ -17,6 +17,28 @@ public enum RecordingState: String, Sendable, Equatable {
     public init(_ raw: String?) { self = RecordingState(rawValue: raw ?? "") ?? .unknown }
 }
 
+/// Why the recorder is unavailable (`recording.error_code`).
+public enum RecordingErrorCode: String, Sendable, Equatable {
+    /// The recorder unit failed to run; a reboot is the field recovery.
+    case unitFailed = "unit_failed"
+    /// The storage watchdog stopped the session and parked the recorder
+    /// (firmware 1.1.18+); see `HaltReason`. Clears when space is freed.
+    case storageParked = "storage_parked"
+    case unknown
+    public init(_ raw: String?) { self = RecordingErrorCode(rawValue: raw ?? "") ?? .unknown }
+}
+
+/// Why the storage watchdog parked the recorder (`recording.halt_reason`,
+/// firmware 1.1.18+).
+public enum HaltReason: String, Sendable, Equatable {
+    /// The internal staging volume fell under its stop floor (1 GiB).
+    case stagingLow = "staging_low"
+    /// The card can no longer absorb the staged backlog plus its floor.
+    case sdBudget = "sd_budget"
+    case unknown
+    public init(_ raw: String?) { self = HaltReason(rawValue: raw ?? "") ?? .unknown }
+}
+
 /// Preview pipeline state (`stream.state`).
 public enum StreamState: String, Sendable, Equatable {
     case idle, starting, streaming, error, unknown

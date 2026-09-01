@@ -1,10 +1,16 @@
 import Foundation
 
 public extension SessionOffload {
-    /// The whole courier in one call: persists the manifest, walks segments
-    /// oldest-first (download, verify, ack), then collects and acks the
-    /// session logs. Consume the returned stream for progress; it finishes
-    /// when the session is fully offloaded.
+    /// The whole courier in one call: persists the manifest, pulls the audio
+    /// sidecar when the session has one, walks segments oldest-first
+    /// (download every listed artifact, verify, ack with the proof the
+    /// segment's kind requires), then collects and acks the session logs.
+    /// Consume the returned stream for progress; it finishes when the session
+    /// is fully offloaded.
+    ///
+    /// Works for every manifest shape: version-1 triples, dual
+    /// capture-profile-2 segments, and retired MCAP-only sessions, which is
+    /// what a fielded 1.1.x device serves in steady state.
     ///
     /// Resumable at any point: partial downloads continue from their byte
     /// count, finished files re-verify instead of re-downloading, and already
@@ -57,15 +63,39 @@ private extension SessionOffload {
             acked: false
         ))
 
+        // Refuse up front rather than after gigabytes: an unrecognized
+        // segment cannot be acked, so nothing about it should be started.
+        if let odd = manifest.segments.first(where: { $0.kind == nil }) {
+            throw AbundanceError.decoding(
+                "segment \(odd.index) of \(sessionID) lists an artifact set this SDK does not recognize; "
+                + "update the SDK before offloading it"
+            )
+        }
+
+        // The session-level PCM sidecar has no ack of its own; it goes with
+        // the final segment's cleanup, so it must be safe on disk before any
+        // segment is acked.
+        if let audio = manifest.audio {
+            try await connection.download(
+                audioPath(sessionID),
+                to: directory.appending(path: audio.name),
+                expectedSHA256: audio.sha256
+            ) { received in
+                emit(OffloadProgress(
+                    sessionID: sessionID,
+                    phase: .audio,
+                    artifactName: audio.name,
+                    bytesReceived: received,
+                    totalBytes: audio.sizeBytes,
+                    acked: false
+                ))
+            }
+        }
+
         for segment in manifest.segments.sorted(by: { $0.index < $1.index }) {
-            let artifacts: [(ArtifactRef, String)] = [
-                (segment.video, segmentPath(sessionID, segment.index)),
-                (segment.imu, segmentPath(sessionID, segment.index) + "/imu"),
-                (segment.frames, segmentPath(sessionID, segment.index) + "/frames"),
-            ]
-            for (artifact, path) in artifacts {
+            for (role, artifact) in segment.artifacts {
                 try await connection.download(
-                    path,
+                    path(for: role, session: sessionID, index: segment.index),
                     to: directory.appending(path: artifact.name),
                     expectedSHA256: artifact.sha256
                 ) { received in
@@ -79,27 +109,23 @@ private extension SessionOffload {
                     ))
                 }
             }
-            try await ack(
-                sessionID,
-                index: segment.index,
-                video: segment.video.sha256,
-                imu: segment.imu.sha256,
-                frames: segment.frames.sha256
-            )
-            let tripleBytes = segment.video.sizeBytes + segment.imu.sizeBytes + segment.frames.sizeBytes
+            try await ack(sessionID, segment: segment)
+            let groupBytes = segment.totalBytes
             emit(OffloadProgress(
                 sessionID: sessionID,
                 phase: .segment(segment.index),
                 artifactName: nil,
-                bytesReceived: tripleBytes,
-                totalBytes: tripleBytes,
+                bytesReceived: groupBytes,
+                totalBytes: groupBytes,
                 acked: true
             ))
         }
 
         if includeLogs {
             // Session logs live in a parallel directory and survive the
-            // segment acks above; they ack independently.
+            // segment acks above; they ack independently. A log written in
+            // the last 3 s is withheld from the listing, so a stop-time
+            // user_metadata.json is usually offered only on this pass.
             let logsDirectory = directory.appending(path: "logs")
             for log in try await logs(sessionID) {
                 try await connection.download(

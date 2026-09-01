@@ -157,8 +157,9 @@ struct SettingsView: View {
         }
     }
 
-    /// Storage headline when the camera is reachable (~16 Mbps video +
-    /// 128 kbps audio ≈ 2 MB/s), else the pairing note.
+    /// Storage headline when the camera is reachable, else the pairing note.
+    /// Firmware 1.1.x writes two 5 Mbps H.265 eyes plus 1.5 Mbps of PCM,
+    /// about 1.45 MB/s at the default bitrate.
     private var cameraDetail: String {
         guard store.isConnected,
               let volume = store.snapshot?.storage?.volumes?.first(where: { $0.mounted == true }),
@@ -166,7 +167,7 @@ struct SettingsView: View {
             return "Paired over its Wi-Fi network"
         }
         let gb = Double(free) / 1_000_000_000
-        let hours = Double(free) / 2_016_000 / 3600
+        let hours = Double(free) / 1_450_000 / 3600
         if hours >= 1 {
             return String(format: "%.0f GB free · ≈%.0f h of recording", gb, hours)
         }

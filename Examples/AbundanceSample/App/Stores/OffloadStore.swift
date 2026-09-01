@@ -3,10 +3,12 @@ import AbundanceDeviceKit
 
 /// Serial offload shared by automatic backlog draining and manual downloads,
 /// built on the SDK's whole-session courier: `recordings.offload(_:to:)`
-/// persists the manifest, downloads each segment triple with hash
-/// verification, acks it (the ack is what deletes the device's copy), then
-/// collects the session logs — this store just projects its progress stream
-/// into per-session UI phases.
+/// persists the manifest, pulls the audio sidecar when there is one,
+/// downloads every artifact each segment lists (a retired 1.1.x session is
+/// one MCAP per segment) with hash verification, acks it with the proof its
+/// kind requires (the ack is what deletes the device's copy), then collects
+/// the session logs. This store just projects its progress stream into
+/// per-session UI phases.
 @MainActor
 @Observable
 final class OffloadStore {
@@ -147,13 +149,17 @@ final class OffloadStore {
                     return false
                 }
                 switch progress.phase {
-                case .manifest:
+                case .manifest, .audio:
+                    // The audio sidecar (non-retired capture-profile-2
+                    // sessions only) lands before any segment is acked; it
+                    // has no ack of its own.
                     phases[session.id] = .downloading(done: 0, total: session.segmentCount)
                 case .segment:
-                    // The completion emission (nil artifact) means the triple
-                    // is verified on disk and its ack was accepted. If Station
-                    // takes ownership mid-run, firmware rejects the ack with
-                    // `409 station_enabled`; the next nudge re-drains it.
+                    // The completion emission (nil artifact) means every file
+                    // of the segment is verified on disk and its ack was
+                    // accepted. If Station takes ownership mid-run, firmware
+                    // rejects the ack with `409 station_enabled`; the next
+                    // nudge re-drains it.
                     if progress.artifactName == nil {
                         ackedSegments += 1
                         onSaved?()

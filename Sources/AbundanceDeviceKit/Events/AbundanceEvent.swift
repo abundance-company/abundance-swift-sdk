@@ -19,7 +19,10 @@ public enum AbundanceEvent: Sendable {
     /// At-least-once: a device restart mid-offload re-announces with the
     /// remaining count, so treat repeats as updates.
     case sessionPublished(sessionID: String, segmentCount: Int)
-    /// One segment triple finalized — a low-latency download nudge only.
+    /// One segment finalized: a low-latency download nudge only. The payload
+    /// keeps the version-1 shape, so on a capture-profile-2 segment `video`
+    /// is empty (and after retirement all three are); fetch the manifest for
+    /// the real artifact list.
     case segmentReady(SegmentRef)
     /// A failure or tripped threshold; see `EventCode`.
     case deviceError(code: EventCode, message: String, snapshot: DeviceSnapshot?)
@@ -41,13 +44,21 @@ public struct ArtifactRef: Codable, Sendable, Equatable {
     }
 }
 
-/// A freshly finalized segment triple.
+/// A freshly finalized segment, as the `segment_ready` nudge names it. The
+/// wire shape is version 1's; a capture-profile-2 segment arrives with an
+/// empty `video` entry, and a retired one with all three empty.
 public struct SegmentRef: Decodable, Sendable, Equatable {
     public let session: String
     public let index: Int
     public let video: ArtifactRef
     public let imu: ArtifactRef
     public let frames: ArtifactRef
+
+    /// True when the nudge carries no usable artifact (capture profile 2):
+    /// read `recordings.manifest(session)` for the segment's real files.
+    public var isNudgeOnly: Bool {
+        video.name.isEmpty || video.sha256.isEmpty
+    }
 }
 
 /// Wire envelope every SSE frame arrives in.

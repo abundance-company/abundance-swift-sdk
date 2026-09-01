@@ -152,7 +152,16 @@ struct RecordingsView: View {
     }
 
     private func subtitle(for session: RecordingSession) -> String {
-        let base = "\(session.segmentCount) clip\(session.segmentCount == 1 ? "" : "s") · \(format(bytes: session.totalBytes))"
+        let base = "\(session.segmentCount) segment\(session.segmentCount == 1 ? "" : "s") · \(format(bytes: session.totalBytes))"
+        if session.isDraining {
+            // Still moving from the camera's internal staging to the card;
+            // it lists as ready by itself once the last MCAP lands.
+            let drained = session.segmentsDrained ?? 0
+            return base + " · preparing (\(drained) on the card)"
+        }
+        if session.isStandalone {
+            return base + " · device-clock session, card only"
+        }
         if session.state == .incomplete {
             return base + " · incomplete"
         }
@@ -160,7 +169,11 @@ struct RecordingsView: View {
     }
 
     @ViewBuilder private func deviceRowControl(_ session: RecordingSession) -> some View {
-        if store.stationUploadEnabled {
+        if session.isDraining {
+            // Discarding a draining session would throw away good data that
+            // is about to become downloadable.
+            ProgressView().controlSize(.small)
+        } else if store.stationUploadEnabled {
             // Station mode: the camera uploads and deletes these itself. No
             // Save (a local copy contradicts the chosen destination) and no
             // Discard (the device refuses deletion-bearing calls anyway).
@@ -239,7 +252,7 @@ struct RecordingsView: View {
                 Text("No recordings yet")
                     .font(AbundanceFont.titleSmall)
                     .foregroundStyle(theme.textPrimary)
-                Text("Clips you save from the camera appear here.")
+                Text("Sessions you save from the camera appear here.")
                     .font(AbundanceFont.caption)
                     .foregroundStyle(theme.textTertiary)
                     .multilineTextAlignment(.center)
@@ -261,6 +274,9 @@ struct RecordingsView: View {
 
     private func libraryRow(_ recording: LocalRecording) -> some View {
         Button {
+            // MCAP-only sessions have nothing this sample can play; the
+            // files are in Files ▸ Abundance Sample for an MCAP reader.
+            guard recording.isPlayable else { return }
             playing = recording
         } label: {
             HStack(spacing: AbundanceSpacing.sm) {
@@ -269,7 +285,7 @@ struct RecordingsView: View {
                     Text(recording.title)
                         .font(AbundanceFont.body)
                         .foregroundStyle(theme.textPrimary)
-                    Text("\(recording.clipCount) clip\(recording.clipCount == 1 ? "" : "s") · \(format(bytes: recording.totalBytes))")
+                    Text(librarySubtitle(recording))
                         .font(AbundanceFont.caption)
                         .foregroundStyle(theme.textTertiary)
                 }
@@ -288,6 +304,14 @@ struct RecordingsView: View {
         }
     }
 
+    private func librarySubtitle(_ recording: LocalRecording) -> String {
+        let size = format(bytes: recording.totalBytes)
+        if recording.isPlayable {
+            return "\(recording.clipCount) clip\(recording.clipCount == 1 ? "" : "s") · \(size)"
+        }
+        return "\(recording.datasetCount) MCAP dataset\(recording.datasetCount == 1 ? "" : "s") · \(size) · not playable here"
+    }
+
     private func thumbnail(_ recording: LocalRecording) -> some View {
         ZStack(alignment: .bottomTrailing) {
             Group {
@@ -298,7 +322,7 @@ struct RecordingsView: View {
                 } else {
                     ZStack {
                         theme.surfaceOverlay
-                        Image(systemName: "film")
+                        Image(systemName: recording.isPlayable ? "film" : "shippingbox")
                             .font(.system(size: 20))
                             .foregroundStyle(theme.textTertiary)
                     }

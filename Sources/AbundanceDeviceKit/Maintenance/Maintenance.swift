@@ -54,6 +54,13 @@ public struct Maintenance: Sendable {
     /// Streams a signed bundle from memory to the device eMMC upgrade
     /// directory (`PUT /v1/update/bundle`). The device verifies the signature
     /// before it arms the bundle. Stop recording first, then call `reboot()`.
+    /// Any validly signed bundle applies over the air, downgrades included
+    /// (the SD-card path refuses downgrades since 1.1.17; this one does not).
+    ///
+    /// After the reboot the device runs the new firmware but refuses
+    /// `recording.start()` with `.device(.rebootRequired)` until it is
+    /// rebooted once more: the boot that applied the bundle runs mixed code.
+    /// `DeviceSnapshot.rebootRequired` says when that applies.
     public func sendFirmwareBundle(
         bundleData: Data,
         signature: String,
@@ -108,25 +115,34 @@ public struct FirmwareBundleReceipt: Decodable, Sendable, Equatable {
     public let size: Int64
 }
 
-/// Boot-time update verdict from `GET /v1/update/last-result`.
+/// Boot-time update verdict from `GET /v1/update/last-result`. The device
+/// clock is untrusted: `uptimeSeconds` is the honest boot-relative time and
+/// `wallclock` is informational only.
 public struct UpdateResult: Decodable, Sendable, Equatable {
     public let deviceID: String
+    /// Engraved identity; nil on a unit that was never provisioned.
+    public let factoryUUID: String?
+    public let hostname: String?
     public let status: UpdateStatus
     public let bundleSHA256: String
     public let bundleVersion: String
     public let previousVersion: String
     public let installedVersion: String
     public let error: String
+    public let updaterVersion: String?
     public let uptimeSeconds: Double
     public let wallclock: String
     private enum CodingKeys: String, CodingKey {
         case deviceID = "deviceId"
+        case factoryUUID = "factoryUuid"
+        case hostname
         case status
         case bundleSHA256 = "bundleSha256"
         case bundleVersion
         case previousVersion
         case installedVersion
         case error
+        case updaterVersion
         case uptimeSeconds
         case wallclock
     }

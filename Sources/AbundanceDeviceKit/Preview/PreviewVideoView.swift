@@ -12,20 +12,30 @@ public final class SampleBufferVideoView: UIView {
     public enum EnqueueResult {
         case enqueued
         /// Frame not displayable right now (decoder needs a flush, or the
-        /// render queue is saturated) — resync the assembler to the next IDR.
+        /// render queue is saturated): resync the assembler to the next
+        /// keyframe.
         case needsKeyframe
         case failed(Error?)
     }
 
-    /// The device streams the recorder's side-by-side stereo pair. A
-    /// viewfinder usually wants just the left eye, so the display layer is
-    /// laid out at twice the view's width (left half visible, right eye
+    /// When the stream is a side-by-side stereo pair (firmware 1.0.x, the
+    /// 3840x1200 recorder frame), show only the left eye: the display layer
+    /// is laid out at twice the view's width (left half visible, right eye
     /// clipped) instead of letterboxing the full ~3.2:1 strip.
+    ///
+    /// Whether a stream is a pair is read from each enqueued sample's format
+    /// description (aspect ratio above 2.5). The 1.1.x stream is already the
+    /// left eye alone (1920x1200, 1.6:1) and is shown whole regardless of
+    /// this flag.
     public var cropsToLeftEye = false {
         didSet { if cropsToLeftEye != oldValue { setNeedsLayout() } }
     }
 
     private let displayLayer = AVSampleBufferDisplayLayer()
+    /// Format dimensions of the last enqueued sample; nil before the first.
+    private var lastDimensions: CMVideoDimensions?
+    /// Whether `lastDimensions` is a side-by-side pair; drives the 2x layout.
+    private var isSideBySidePair = false
 
     private var renderer: AVSampleBufferVideoRenderer {
         displayLayer.sampleBufferRenderer
@@ -45,7 +55,7 @@ public final class SampleBufferVideoView: UIView {
         // track the view exactly or frames smear during rotation/crop toggles.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if cropsToLeftEye {
+        if cropsToLeftEye && isSideBySidePair {
             displayLayer.frame = CGRect(x: 0, y: 0, width: bounds.width * 2, height: bounds.height)
         } else {
             displayLayer.frame = bounds
@@ -66,11 +76,12 @@ public final class SampleBufferVideoView: UIView {
             return .needsKeyframe
         }
         // DisplayImmediately keeps the queue drained; a saturated queue means
-        // the renderer stalled — drop P frames until the next IDR instead of
-        // queueing latency.
+        // the renderer stalled: drop non-key frames until the next keyframe
+        // instead of queueing latency.
         guard renderer.isReadyForMoreMediaData else {
             return .needsKeyframe
         }
+        noteDimensions(of: sample)
         renderer.enqueue(sample)
         if renderer.status == .failed {
             let error = renderer.error
@@ -86,6 +97,29 @@ public final class SampleBufferVideoView: UIView {
         } else {
             renderer.flush()
         }
+    }
+
+    /// Trigger: every enqueued sample.
+    /// Why: the same view may see a 3840x1200 pair from a 1.0.x device and a
+    /// 1920x1200 left eye from a 1.1.x one; only the pair needs the 2x crop.
+    /// Outcome: relayout when the pair-or-not decision flips.
+    private func noteDimensions(of sample: CMSampleBuffer) {
+        guard let format = CMSampleBufferGetFormatDescription(sample) else { return }
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+        if let last = lastDimensions, last.width == dimensions.width, last.height == dimensions.height {
+            return
+        }
+        lastDimensions = dimensions
+        let pair = Self.isSideBySide(dimensions)
+        if pair != isSideBySidePair {
+            isSideBySidePair = pair
+            setNeedsLayout()
+        }
+    }
+
+    /// 3840x1200 is 3.2:1, a single 1920x1200 eye is 1.6:1; 2.5 splits them.
+    private static func isSideBySide(_ dimensions: CMVideoDimensions) -> Bool {
+        dimensions.height > 0 && Double(dimensions.width) / Double(dimensions.height) > 2.5
     }
 }
 
@@ -145,19 +179,20 @@ private struct PreviewMount: UIViewRepresentable {
         ) {
             guard task == nil else { return }
             task = Task { [weak view] in
-                let assembler = H264SampleBufferAssembler()
+                let assembler = PreviewSampleBufferAssembler()
                 while !Task.isCancelled {
                     do {
                         for try await nal in preview.nalUnits(quality: quality) {
                             guard let view else { return }
-                            let frame: H264SampleBufferAssembler.Frame?
+                            let frame: PreviewSampleBufferAssembler.Frame?
                             do {
                                 frame = try assembler.consume(nal)
                             } catch {
                                 // Mid-join slice or a torn parameter set: the
-                                // device resends SPS/PPS before every IDR, so
-                                // resync there instead of tearing down.
-                                assembler.resetToNextIDR()
+                                // device resends its parameter sets before
+                                // every keyframe, so resync there instead of
+                                // tearing down.
+                                assembler.resetToNextKeyframe()
                                 continue
                             }
                             guard let frame else { continue }
@@ -168,9 +203,9 @@ private struct PreviewMount: UIViewRepresentable {
                             case .enqueued:
                                 break
                             case .needsKeyframe:
-                                assembler.resetToNextIDR()
+                                assembler.resetToNextKeyframe()
                             case .failed:
-                                assembler.resetToNextIDR()
+                                assembler.resetToNextKeyframe()
                                 view.flush(clearingImage: false)
                             }
                         }
@@ -183,7 +218,7 @@ private struct PreviewMount: UIViewRepresentable {
                     // Recording start/stop stalls the pipeline 1–2 s; camera
                     // or card absence clears when the operator fixes it.
                     try? await Task.sleep(for: .seconds(1))
-                    assembler.resetToNextIDR()
+                    assembler.resetToNextKeyframe()
                 }
             }
         }

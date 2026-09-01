@@ -11,18 +11,19 @@ public actor AbundanceDevice {
     public nonisolated let events: DeviceEvents
     /// Start/stop capture, clock anchoring included — requires `control`.
     public nonisolated let recording: RecordingControl
-    /// Live viewfinder — requires `control`.
+    /// Live viewfinder (H.265 on firmware 1.1.x, H.264 on 1.0.x); requires
+    /// `control`.
     public nonisolated let preview: PreviewStream
-    /// Device-wide capture settings — requires `metrics` to read and `config`
-    /// to change, firmware ≥ 1.1.0.
+    /// Device-wide capture settings; requires `metrics` to read and `config`
+    /// to change, firmware 1.1.0+.
     public nonisolated let settings: SettingsControl
-    /// Session offload, logs, discard — requires `offload`.
+    /// Session offload, logs, discard; requires `offload`.
     public nonisolated let recordings: SessionOffload
-    /// Wi-Fi uplink + upload broker settings — requires `config`,
-    /// firmware ≥ 1.1.0.
+    /// Wi-Fi uplink + upload broker settings; requires `config`, firmware
+    /// 1.1.0+. Joining an uplink is refused from 1.1.11 on.
     public nonisolated let station: StationControl
-    /// Storage breakdown, reboot, shutdown, SD eject — requires `control`
-    /// (`metrics` for storage).
+    /// Storage breakdown, reboot, shutdown, SD eject, firmware update;
+    /// requires `control` (`metrics` for storage and the update verdict).
     public nonisolated let maintenance: Maintenance
 
     private let connection: DeviceConnection

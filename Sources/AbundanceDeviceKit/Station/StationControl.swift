@@ -4,9 +4,14 @@ import Foundation
 /// sessions itself, so the phone never carries the data. Requires `config`
 /// (`metrics` for `uploadStatus`).
 ///
-/// BETA — ships with device firmware 1.1.0. On earlier firmware these
-/// endpoints throw `AbundanceError.unexpectedStatus(404)`; feature-gate on
-/// `device.firmwareVersion`.
+/// BETA. Ships with device firmware 1.1.0; on earlier firmware these
+/// endpoints throw `AbundanceError.unexpectedStatus(404)`. Since firmware
+/// 1.1.11 the device only hosts its own network: `join` throws
+/// `.device(.stationDisabled)`, saved profiles stay dormant, and Station
+/// upload therefore cannot run on fielded firmware. `scanNetworks`,
+/// `savedNetworksAndUplink`, `forget`, and the upload target calls still
+/// work. The two Wi-Fi interfaces are one radio, and the driver retunes the
+/// SoftAP to an associated uplink's channel, dropping every paired phone.
 public struct StationControl: Sendable {
     private let connection: DeviceConnection
     /// Slashes are legal in SSIDs but must not escape their URL path segment.
@@ -32,7 +37,8 @@ public struct StationControl: Sendable {
     /// a bad credential. The SoftAP follows the uplink channel, so joining a
     /// network on another channel can briefly blip your connection.
     ///
-    /// Wrong password or out of range throws `.device(.joinFailed)`.
+    /// Wrong password or out of range throws `.device(.joinFailed)`. On
+    /// firmware 1.1.11 and later every join throws `.device(.stationDisabled)`.
     public func join(ssid: String, passphrase: String) async throws -> StationStatus {
         struct JoinRequest: Encodable {
             let ssid: String

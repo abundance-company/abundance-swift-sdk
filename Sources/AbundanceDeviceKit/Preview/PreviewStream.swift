@@ -1,12 +1,14 @@
 import Foundation
 
-/// The live viewfinder (`GET /v1/preview`): one long response of raw H.264
-/// NAL units, decoded and drawn as they arrive. Requires `control`.
+/// The live viewfinder (`GET /v1/preview`): one long response of raw NAL
+/// units, H.265 on firmware 1.1.x (left eye only, 1920x1200) or H.264 on
+/// firmware 1.0.x (the 3840x1200 side-by-side pair), decoded and drawn as
+/// they arrive. Requires `control`.
 ///
 /// Opening the stream while idle starts a preview-only pipeline that writes
 /// nothing to the card; closing the last stream stops it. It survives a
 /// recording starting or stopping underneath, with a 1–2 s stall before
-/// frames resume at the next SPS/PPS+IDR.
+/// frames resume at the next parameter sets + keyframe.
 public struct PreviewStream: Sendable {
     private let connection: DeviceConnection
 
@@ -14,16 +16,17 @@ public struct PreviewStream: Sendable {
         self.connection = connection
     }
 
-    /// Raw NAL unit payloads, wire framing removed. One HTTP connection per
-    /// call; the consumer owns reconnect. Finishes cleanly when the device
-    /// ends the stream; throws `AbundanceError` — `.previewProtocolViolation`
-    /// is the one not to retry.
+    /// Raw NAL units, wire framing removed, each stamped with the stream's
+    /// codec (settled once per connection at the first unit). One HTTP
+    /// connection per call; the consumer owns reconnect. Finishes cleanly
+    /// when the device ends the stream; throws `AbundanceError`, of which
+    /// `.previewProtocolViolation` is the one not to retry.
     ///
     /// The first subscriber of a generation picks the quality; later joiners
     /// get the pipeline already running.
     public func nalUnits(
         quality: PreviewQuality = .high
-    ) -> AsyncThrowingStream<Data, Error> {
+    ) -> AsyncThrowingStream<PreviewNALUnit, Error> {
         AsyncThrowingStream { continuation in
             let connection = connection
             let task = Task {
@@ -43,10 +46,7 @@ public struct PreviewStream: Sendable {
                     var request = URLRequest(
                         url: connection.url(for: "/v1/preview?quality=\(quality.rawValue)")
                     )
-                    request.setValue(
-                        "application/vnd.abundance.h264-preview.v1",
-                        forHTTPHeaderField: "Accept"
-                    )
+                    request.setValue(PreviewWireFormat.acceptHeader, forHTTPHeaderField: "Accept")
                     if let token = await connection.bearerToken() {
                         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
                     }
