@@ -3,14 +3,22 @@ import Foundation
 public extension SessionOffload {
     /// The whole courier in one call: persists the manifest, pulls the audio
     /// sidecar when the session has one, walks segments oldest-first
-    /// (download every listed artifact, verify, ack with the proof the
-    /// segment's kind requires), then collects and acks the session logs.
-    /// Consume the returned stream for progress; it finishes when the session
-    /// is fully offloaded.
+    /// (download every artifact the segment still holds, verify, ack with
+    /// the proof the segment's kind requires), then collects and acks the
+    /// session logs. Consume the returned stream for progress; it finishes
+    /// when the session is fully offloaded.
     ///
-    /// Works for every manifest shape: version-1 triples, dual
-    /// capture-profile-2 segments, and retired MCAP-only sessions, which is
-    /// what a fielded 1.1.x device serves in steady state.
+    /// Works for every published manifest shape: version-1 triples, dual
+    /// capture-profile-2 segments (with or without a 1.1.x MCAP, and with a
+    /// video pair already delivered by `liveOffload`), and retired MCAP-only
+    /// 1.1.x sessions. A session still recording is refused with
+    /// `.device(.recordingActive)`: drain it with `liveOffload` and run this
+    /// once it has published.
+    ///
+    /// A segment whose artifact set this SDK does not recognize is reported
+    /// as `.skipped` and left on the device, and the walk stops there (the
+    /// device refuses later acks out of order); `.done` then carries
+    /// `acked: false`.
     ///
     /// Resumable at any point: partial downloads continue from their byte
     /// count, finished files re-verify instead of re-downloading, and already
@@ -24,6 +32,37 @@ public extension SessionOffload {
             let task = Task {
                 do {
                     try await runOffload(sessionID, into: directory, includeLogs: includeLogs) {
+                        continuation.yield($0)
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Firmware 1.2.0+ live drain, the mid-session half of the courier:
+    /// reads the partial manifest, downloads each sealed segment's two
+    /// videos (verified like every other artifact), and acks each pair with
+    /// its two hashes, oldest-first. The device deletes the pair and lists
+    /// the segment as delivered after stop, when `offload` fetches only its
+    /// CSVs. No manifest is persisted here: the published manifest carries
+    /// the delivered pairs' hashes. Finishes immediately (`.done`) when there
+    /// is nothing to drain — nothing sealed yet, or the session has already
+    /// published. Call it repeatedly while recording; it is idempotent.
+    ///
+    /// A pair the device cannot release yet (`.device(.ptsCacheMissing)`)
+    /// ends the stream with that error; its video offloads after stop.
+    func liveOffload(
+        _ sessionID: String,
+        to directory: URL
+    ) -> AsyncThrowingStream<OffloadProgress, Error> {
+        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(256)) { continuation in
+            let task = Task {
+                do {
+                    try await runLiveOffload(sessionID, into: directory) {
                         continuation.yield($0)
                     }
                     continuation.finish()
@@ -50,6 +89,16 @@ private extension SessionOffload {
         // acked the device forgets the session, and this file is the only
         // remaining record of its hashes and timing guarantees.
         let (manifestData, manifest) = try await rawManifest(sessionID)
+        if manifest.isLive {
+            // A partial manifest carries no CSVs, audio, or fit; persisting
+            // it as the session's record, or acking its logs mid-session,
+            // would be wrong. The live half is `liveOffload`.
+            throw AbundanceError.device(DeviceError(
+                code: .recordingActive,
+                message: "session \(sessionID) is still recording; drain it with liveOffload and offload it once it has published",
+                retryable: true
+            ))
+        }
         try manifestData.write(
             to: directory.appending(path: "session-manifest.json"),
             options: .atomic
@@ -62,15 +111,6 @@ private extension SessionOffload {
             totalBytes: Int64(manifestData.count),
             acked: false
         ))
-
-        // Refuse up front rather than after gigabytes: an unrecognized
-        // segment cannot be acked, so nothing about it should be started.
-        if let odd = manifest.segments.first(where: { $0.kind == nil }) {
-            throw AbundanceError.decoding(
-                "segment \(odd.index) of \(sessionID) lists an artifact set this SDK does not recognize; "
-                + "update the SDK before offloading it"
-            )
-        }
 
         // The session-level PCM sidecar has no ack of its own; it goes with
         // the final segment's cleanup, so it must be safe on disk before any
@@ -92,7 +132,25 @@ private extension SessionOffload {
             }
         }
 
+        var skipped = false
         for segment in manifest.segments.sorted(by: { $0.index < $1.index }) {
+            // An unrecognized segment cannot be acked, so nothing about it is
+            // started — and since post-stop acks go in index order, nothing
+            // after it can be acked either in this run.
+            guard segment.kind != nil else {
+                skipped = true
+                emit(OffloadProgress(
+                    sessionID: sessionID,
+                    phase: .skipped(segment.index),
+                    artifactName: nil,
+                    bytesReceived: 0,
+                    totalBytes: segment.totalBytes,
+                    acked: false
+                ))
+                break
+            }
+            // `artifacts` omits a delivered video pair: its bytes left the
+            // device with the mid-session ack, and its routes answer 404.
             for (role, artifact) in segment.artifacts {
                 try await connection.download(
                     path(for: role, session: sessionID, index: segment.index),
@@ -160,7 +218,73 @@ private extension SessionOffload {
             artifactName: nil,
             bytesReceived: 0,
             totalBytes: 0,
-            acked: true
+            acked: !skipped
+        ))
+    }
+
+    /// The 1.2 live-drain entry point (docs/per-segment-release.md on the
+    /// firmware side): partial manifest → each sealed pair's two videos →
+    /// two-hash ack. Mid-session acks need no order, so an unrecognized
+    /// segment is skipped and the walk continues.
+    func runLiveOffload(
+        _ sessionID: String,
+        into root: URL,
+        emit: @escaping @Sendable (OffloadProgress) -> Void
+    ) async throws {
+        var skipped = false
+        if let manifest = try await liveManifest(sessionID) {
+            let directory = root.appending(path: sessionID)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+            for segment in manifest.segments.sorted(by: { $0.index < $1.index }) {
+                guard segment.kind == .live else {
+                    skipped = true
+                    emit(OffloadProgress(
+                        sessionID: sessionID,
+                        phase: .skipped(segment.index),
+                        artifactName: nil,
+                        bytesReceived: 0,
+                        totalBytes: segment.totalBytes,
+                        acked: false
+                    ))
+                    continue
+                }
+                for (role, artifact) in segment.artifacts {
+                    try await connection.download(
+                        path(for: role, session: sessionID, index: segment.index),
+                        to: directory.appending(path: artifact.name),
+                        expectedSHA256: artifact.sha256
+                    ) { received in
+                        emit(OffloadProgress(
+                            sessionID: sessionID,
+                            phase: .segment(segment.index),
+                            artifactName: artifact.name,
+                            bytesReceived: received,
+                            totalBytes: artifact.sizeBytes,
+                            acked: false
+                        ))
+                    }
+                }
+                try await ack(sessionID, segment: segment)
+                let groupBytes = segment.totalBytes
+                emit(OffloadProgress(
+                    sessionID: sessionID,
+                    phase: .segment(segment.index),
+                    artifactName: nil,
+                    bytesReceived: groupBytes,
+                    totalBytes: groupBytes,
+                    acked: true
+                ))
+            }
+        }
+
+        emit(OffloadProgress(
+            sessionID: sessionID,
+            phase: .done,
+            artifactName: nil,
+            bytesReceived: 0,
+            totalBytes: 0,
+            acked: !skipped
         ))
     }
 }

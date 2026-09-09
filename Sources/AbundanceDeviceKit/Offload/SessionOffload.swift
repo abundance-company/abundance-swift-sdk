@@ -7,11 +7,15 @@ import Foundation
 /// of what you downloaded, and acks go in segment order. A failed download
 /// costs nothing.
 ///
-/// Firmware 1.1.0+ records capture profile 2 (see `SegmentKind`). In steady
-/// state a fielded device serves every session retired: one MCAP per segment
-/// and nothing else. The typed downloads below throw `.device(.notFound)`
-/// for an artifact the segment does not list; `fetchSegment` and the courier
-/// read `SegmentInfo.kind` and take whatever is there.
+/// Firmware 1.1.0+ records capture profile 2 (see `SegmentKind`): per-eye
+/// video and CSVs per segment plus a session PCM sidecar. Firmware 1.2.0+
+/// also offers a session's sealed video pairs while it is still recording
+/// (`liveManifest`, `liveOffload`); after stop those segments carry
+/// `delivered` video entries and ack with their CSV hashes only. Cards
+/// written by 1.1.x may still list an MCAP beside the sources or alone
+/// (retired). The typed downloads below throw `.device(.notFound)` for an
+/// artifact the segment does not list; `fetchSegment` and the courier read
+/// `SegmentInfo.kind` and take whatever is there.
 public struct SessionOffload: Sendable {
     let connection: DeviceConnection
 
@@ -56,8 +60,27 @@ public struct SessionOffload: Sendable {
 
     /// The session's manifest. Persist it before acking anything; it is your
     /// only copy of the timing guarantees once the device's copy is gone.
+    ///
+    /// While the session is still recording (firmware 1.2.0+) this is the
+    /// partial manifest (`isLive`): only sealed video pairs, no CSVs, audio,
+    /// or `utcFit`. `.device(.notFound)` while nothing is sealed yet.
     public func manifest(_ sessionID: String) async throws -> RecordingManifest {
         try await rawManifest(sessionID).manifest
+    }
+
+    /// The partial manifest of a session still recording (firmware 1.2.0+):
+    /// the sealed video pairs offerable right now, each a `SegmentKind.live`
+    /// segment. Nil when there is nothing to drain live — no pair sealed yet
+    /// (the device answers 404), or the session has already published (its
+    /// manifest is a full one; offload it with `offload` instead). Older
+    /// firmware answers 404 for an unpublished session, which reads as nil.
+    public func liveManifest(_ sessionID: String) async throws -> RecordingManifest? {
+        do {
+            let manifest = try await manifest(sessionID)
+            return manifest.isLive ? manifest : nil
+        } catch AbundanceError.device(let error) where error.code == .notFound {
+            return nil
+        }
     }
 
     /// Wire bytes + decoded manifest in one fetch, so the courier can persist
@@ -84,7 +107,9 @@ public struct SessionOffload: Sendable {
     }
 
     /// One eye's H.265 MPEG-TS of a capture-profile-2 segment, verified.
-    /// Absent after retirement (the video lives on inside the MCAP).
+    /// Absent after a 1.1.x retirement (the video lives on inside the MCAP)
+    /// and once the pair was delivered mid-session (`SegmentInfo.isDelivered`;
+    /// the bytes are already yours). Works on a live segment too.
     public func downloadVideo(_ sessionID: String, index: Int, eye: VideoEye, to destination: URL) async throws {
         let segment = try await segmentInfo(sessionID, index: index)
         try await download(sessionID, segment: segment, role: eye == .left ? .videoLeft : .videoRight, to: destination)
@@ -92,19 +117,22 @@ public struct SessionOffload: Sendable {
 
     /// The segment's MCAP dataset, verified. Per-eye video, IMU, frame timing,
     /// audio, and the session manifest and user metadata as metadata records,
-    /// in one self-describing file. Firmware 1.1.0+.
+    /// in one self-describing file. Cards written by firmware 1.1.x only;
+    /// 1.2.0+ builds none.
     public func downloadMCAP(_ sessionID: String, index: Int, to destination: URL) async throws {
         let segment = try await segmentInfo(sessionID, index: index)
         try await download(sessionID, segment: segment, role: .mcap, to: destination)
     }
 
-    /// The segment's IMU CSV, verified. Absent after retirement.
+    /// The segment's IMU CSV, verified. Absent after retirement and before
+    /// the session stops.
     public func downloadIMU(_ sessionID: String, index: Int, to destination: URL) async throws {
         let segment = try await segmentInfo(sessionID, index: index)
         try await download(sessionID, segment: segment, role: .imu, to: destination)
     }
 
-    /// The segment's frame-timing CSV, verified. Absent after retirement.
+    /// The segment's frame-timing CSV, verified. Absent after retirement and
+    /// before the session stops.
     public func downloadFrames(_ sessionID: String, index: Int, to destination: URL) async throws {
         let segment = try await segmentInfo(sessionID, index: index)
         try await download(sessionID, segment: segment, role: .frames, to: destination)
@@ -125,9 +153,10 @@ public struct SessionOffload: Sendable {
         try await connection.download(audioPath(sessionID), to: destination, expectedSHA256: audio.sha256)
     }
 
-    /// Every artifact the segment lists into `directory` under the artifacts'
-    /// wire names, each verified. Deliberately does NOT ack; ack only after
-    /// your own bookkeeping records the files as safely stored.
+    /// Every artifact the segment still holds (`SegmentInfo.artifacts`, so a
+    /// delivered video pair is not re-fetched) into `directory` under the
+    /// artifacts' wire names, each verified. Deliberately does NOT ack; ack
+    /// only after your own bookkeeping records the files as safely stored.
     public func fetchSegment(
         _ sessionID: String,
         segment: SegmentInfo,
@@ -150,11 +179,16 @@ public struct SessionOffload: Sendable {
     // MARK: - Reclaim
 
     /// Acks a segment with the proof its kind requires, taken from the
-    /// manifest entry: video/IMU/frames hashes for a version-1 segment, all
-    /// five for a dual segment, the MCAP hash alone for a retired one. The ack
-    /// IS the delete: the device re-checks every hash against its copies,
-    /// then unlinks the group. Acks must go in index order; ahead-of-order
-    /// returns `.device(.segmentActive)`.
+    /// manifest entry: video/IMU/frames hashes for a version-1 segment;
+    /// left/right/IMU/frames (plus the MCAP hash when a 1.1.x card lists one)
+    /// for a dual segment, or IMU/frames alone once its video pair was
+    /// delivered mid-session; left/right for a live segment; the MCAP hash
+    /// alone for a retired one. The ack IS the delete: the device re-checks
+    /// every hash against its copies, then unlinks the group. After stop,
+    /// acks must go in index order (ahead-of-order returns
+    /// `.device(.segmentActive)`); mid-session acks may go in any order, and
+    /// one whose frame-time cache the device lost returns
+    /// `.device(.ptsCacheMissing)` — offload that segment after stop.
     public func ack(_ sessionID: String, segment: SegmentInfo) async throws {
         switch segment.kind {
         case .legacy?:
@@ -162,11 +196,29 @@ public struct SessionOffload: Sendable {
                 sessionID, index: segment.index,
                 video: segment.video!.sha256, imu: segment.imu!.sha256, frames: segment.frames!.sha256
             )
-        case .dual?:
+        case .dual? where segment.isDelivered:
             try await ack(
                 sessionID, index: segment.index,
-                left: segment.videoLeft!.sha256, right: segment.videoRight!.sha256,
-                mcap: segment.mcap!.sha256, imu: segment.imu!.sha256, frames: segment.frames!.sha256
+                imu: segment.imu!.sha256, frames: segment.frames!.sha256
+            )
+        case .dual?:
+            if let mcap = segment.mcap {
+                try await ack(
+                    sessionID, index: segment.index,
+                    left: segment.videoLeft!.sha256, right: segment.videoRight!.sha256,
+                    mcap: mcap.sha256, imu: segment.imu!.sha256, frames: segment.frames!.sha256
+                )
+            } else {
+                try await ack(
+                    sessionID, index: segment.index,
+                    left: segment.videoLeft!.sha256, right: segment.videoRight!.sha256,
+                    imu: segment.imu!.sha256, frames: segment.frames!.sha256
+                )
+            }
+        case .live?:
+            try await ack(
+                sessionID, index: segment.index,
+                left: segment.videoLeft!.sha256, right: segment.videoRight!.sha256
             )
         case .retired?:
             try await ack(sessionID, index: segment.index, mcap: segment.mcap!.sha256)
@@ -188,7 +240,24 @@ public struct SessionOffload: Sendable {
         ])
     }
 
-    /// Dual (non-retired capture-profile-2) ack: all five hashes are required.
+    /// Dual (capture-profile-2, firmware 1.2.0+ or a 1.1.x card without an
+    /// MCAP) ack: all four hashes are required.
+    public func ack(
+        _ sessionID: String,
+        index: Int,
+        left: String,
+        right: String,
+        imu: String,
+        frames: String
+    ) async throws {
+        try await ack(sessionID, index: index, proof: [
+            ("left_sha256", left), ("right_sha256", right),
+            ("csv_sha256", imu), ("frames_sha256", frames),
+        ])
+    }
+
+    /// Dual ack on a 1.1.x card that lists an MCAP beside the sources: all
+    /// five hashes are required.
     public func ack(
         _ sessionID: String,
         index: Int,
@@ -204,7 +273,24 @@ public struct SessionOffload: Sendable {
         ])
     }
 
-    /// Retired-segment ack: the MCAP hash is the whole proof.
+    /// Live (still recording, firmware 1.2.0+) ack: both video hashes. The
+    /// device deletes the pair and remembers the ack; after stop the segment
+    /// lists as delivered and acks with the CSV hashes.
+    public func ack(_ sessionID: String, index: Int, left: String, right: String) async throws {
+        try await ack(sessionID, index: index, proof: [
+            ("left_sha256", left), ("right_sha256", right),
+        ])
+    }
+
+    /// Delivered-segment ack (video acked mid-session, firmware 1.2.0+): the
+    /// two CSV hashes are the whole remaining proof.
+    public func ack(_ sessionID: String, index: Int, imu: String, frames: String) async throws {
+        try await ack(sessionID, index: index, proof: [
+            ("csv_sha256", imu), ("frames_sha256", frames),
+        ])
+    }
+
+    /// Retired-segment ack (1.1.x card): the MCAP hash is the whole proof.
     public func ack(_ sessionID: String, index: Int, mcap: String) async throws {
         try await ack(sessionID, index: index, proof: [("mcap_sha256", mcap)])
     }
@@ -219,10 +305,10 @@ public struct SessionOffload: Sendable {
         )
     }
 
-    /// Deletes a session outright: recordings, staging, and logs, with no
-    /// hash proof and nothing transferred first. The escape hatch for a
-    /// session marked `.incomplete` that is not merely draining; on a ready
-    /// one you are throwing away good data.
+    /// Deletes a session outright: recordings and logs, with no hash proof
+    /// and nothing transferred first. The escape hatch for a session marked
+    /// `.incomplete` that the device is no longer working on (`retryable`
+    /// false); on a ready one you are throwing away good data.
     public func discard(_ sessionID: String) async throws {
         struct Response: Decodable { let discarded: Bool }
         let _: Response = try await connection.delete("/v1/recordings/\(escaped(sessionID))")
@@ -231,7 +317,10 @@ public struct SessionOffload: Sendable {
     // MARK: - Session logs
 
     /// Finalized logs for a session: `uvc.log`, `wifi.log`, `device.log`,
-    /// `capture-health.json`, `clock-model.json`, and `user_metadata.json`
+    /// `capture-health.json`, `clock-model.json`, the phone time-anchor
+    /// snapshots `start-time-anchors.json`, `live-time-anchors.json`, and
+    /// `end-time-anchors.json` (firmware 1.2.0+; with `clock-model.json`
+    /// they let a UTC fit be re-run off-device), and `user_metadata.json`
     /// when the app attached one. A log appears only after it has stopped
     /// growing (3 s without a write), so the same session can offer more on
     /// a later call.
@@ -334,7 +423,7 @@ public struct SessionOffload: Sendable {
         return segment
     }
 
-    private func unrecognized(_ sessionID: String, _ segment: SegmentInfo) -> AbundanceError {
+    func unrecognized(_ sessionID: String, _ segment: SegmentInfo) -> AbundanceError {
         .decoding(
             "segment \(segment.index) of \(sessionID) lists an artifact set this SDK does not recognize; "
             + "update the SDK before acking it"

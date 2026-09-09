@@ -398,7 +398,7 @@ public struct LogArtifact: Sendable, Equatable, Decodable {
     public let sha256: String
 }
 
-/// Progress of the whole-session courier.
+/// Progress of the whole-session courier (and of the live drain).
 public struct OffloadProgress: Sendable, Equatable {
     public enum Phase: Sendable, Equatable {
         case manifest
@@ -406,6 +406,11 @@ public struct OffloadProgress: Sendable, Equatable {
         /// session. It has no ack of its own; the last segment ack reclaims it.
         case audio
         case segment(Int)
+        /// The segment lists an artifact set this SDK does not recognize, so
+        /// it was neither downloaded nor acked and stays on the device.
+        /// After stop the courier stops walking segments here (later acks
+        /// would be refused out of order); update the SDK and rerun.
+        case skipped(Int)
         case log(String)
         case done
     }
@@ -416,6 +421,8 @@ public struct OffloadProgress: Sendable, Equatable {
     public let artifactName: String?
     public let bytesReceived: Int64
     public let totalBytes: Int64
-    /// True once the phase's artifacts are acked and the device's copy is gone.
+    /// True once the phase's artifacts are acked and the device's copy is
+    /// gone. On `.done`: true when every segment was acked, false when one
+    /// was skipped.
     public let acked: Bool
 }
