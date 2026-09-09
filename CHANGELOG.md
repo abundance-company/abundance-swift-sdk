@@ -2,8 +2,18 @@
 
 ## 1.2.0 (unreleased)
 
-Tracks device firmware 1.2.x. Cards written by 1.0.x and 1.1.x firmware are
-still readable; new recordings follow the 1.2 shape. Everything below is
+Tracks device firmware 1.2.x. Firmware 1.2 records capture profile 2 —
+per-eye H.265 video plus IMU and frame-timing CSVs per 120 s segment, and
+one session-level PCM sidecar (S16LE, 48 kHz, stereo) — and offers a
+session's sealed video pairs for offload while it is still recording
+(`liveOffload`). Every published session offloads; its `utc_fit` says
+whether the timestamps are UTC or device-clock.
+
+Cards written by 1.0.x and 1.1.x firmware are still readable: the courier
+keeps the legacy `.ts` triple (one panoramic MPEG-TS plus IMU and frames
+CSVs per segment, `SegmentKind.legacy`), the 1.1.x MCAP-beside-sources
+shape (`.dual` with an `mcap` entry), and retired MCAP-only sessions
+(`.retired`). New recordings follow the 1.2 shape. Everything below is
 SDK-visible; see the firmware changelog for the on-device story.
 
 ### Breaking
@@ -104,6 +114,17 @@ SDK-visible; see the firmware changelog for the on-device story.
   log.
 - `ArtifactRef` gains `delivered` (default false; omitted from the wire
   unless true).
+
+### Unchanged from 1.1.x
+
+- **Preview** decodes H.265 (firmware 1.1.x and later: left eye only,
+  1920x1200) and H.264 (firmware 1.0.x: the 3840x1200 side-by-side pair);
+  `PreviewSampleBufferAssembler` follows the codec each NAL unit carries.
+- **Settings** carry the device's own accepted ranges in
+  `DeviceSettings.accepted` (`AcceptedSettings`). On 1.2 firmware those are
+  anti-flicker 50/60 Hz, video bitrate 2–10 Mbps per eye (default 5), PWM
+  mitigation (50 Hz only), and the nine auto-exposure knobs — unchanged since
+  firmware 1.1.19. (1.0.x took 4–20 Mbps for its single panorama.)
 
 ### Sample app
 
