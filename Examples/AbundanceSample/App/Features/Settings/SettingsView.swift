@@ -95,7 +95,7 @@ struct SettingsView: View {
                     .foregroundStyle(theme.textAccentOcean)
                     .padding(.top, AbundanceSpacing.xxs)
                 } else {
-                    Text("Station upload needs camera firmware 1.1.0 or later.")
+                    Text("Network settings need camera firmware 1.1.0 or later.")
                         .font(AbundanceFont.caption)
                         .foregroundStyle(theme.textTertiary)
                 }

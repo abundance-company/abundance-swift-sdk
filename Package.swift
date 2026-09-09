@@ -5,8 +5,7 @@ let package = Package(
     name: "AbundanceDeviceKit",
     platforms: [
         .iOS(.v17),
-        // macOS keeps the whole non-UI stack host-testable and lets the
-        // AbundanceBroker contract types run server-side.
+        // macOS keeps the whole non-UI stack host-testable.
         .macOS(.v14),
     ],
     products: [

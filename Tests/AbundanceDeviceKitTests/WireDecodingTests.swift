@@ -545,18 +545,6 @@ final class WireDecodingTests: XCTestCase {
         let idle = try JSONDecoder.abundance.decode(WifiStatus.self, from: Data(disconnected.utf8))
         XCTAssertEqual(idle.station?.state, "disconnected")
         XCTAssertNil(idle.station?.ssid)
-
-
-        let status = """
-        { "enabled": true, "base_url": "https://ingest.example.com/abundance", "state": "uploading",
-          "pending_sessions": 3, "pending_bytes": 21903261696,
-          "current": { "session_id": "s000042_k3x9qz", "artifact": "s000042_k3x9qz_00003.ts", "percent": 42.5 },
-          "last_success_uptime_s": 7420.1, "last_error": null }
-        """
-        let upload = try JSONDecoder.abundance.decode(UploadStatus.self, from: Data(status.utf8))
-        XCTAssertEqual(upload.baseURL?.absoluteString, "https://ingest.example.com/abundance")
-        XCTAssertEqual(upload.current?.percent, 42.5)
-        XCTAssertNil(upload.lastError)
     }
 
     func testForgetPercentEncodesSlashInSSID() async throws {
@@ -574,18 +562,6 @@ final class WireDecodingTests: XCTestCase {
         )
 
         try await StationControl(connection: connection).forget(ssid: "Floor/Lab")
-    }
-
-    func testUploadTargetEncodesSnakeCase() throws {
-        let target = UploadTarget(
-            enabled: true,
-            baseURL: URL(string: "https://ingest.example.com/abundance")!,
-            token: "t"
-        )
-        let data = try JSONEncoder.abundance.encode(target)
-        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(object["base_url"] as? String, "https://ingest.example.com/abundance")
-        XCTAssertEqual(object["enabled"] as? Bool, true)
     }
 
     // MARK: - Capabilities

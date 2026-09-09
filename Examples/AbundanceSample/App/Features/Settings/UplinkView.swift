@@ -12,8 +12,7 @@ enum StationStateLabel {
 }
 
 /// The camera's uplink: live status, saved Wi-Fi profiles, and joining a
-/// network from the camera's own scan. The customer backend configures the
-/// upload destination (Broker); this sample only observes its status.
+/// network from the camera's own scan.
 struct UplinkView: View {
     @Environment(DeviceStore.self) private var store
     @Environment(\.abundanceTheme) private var theme
@@ -25,7 +24,6 @@ struct UplinkView: View {
     @State private var note: String?
     @State private var joinTarget: JoinTarget?
     @State private var confirmForget: String?
-    @State private var togglingUpload = false
 
     private struct JoinTarget: Identifiable {
         let ssid: String
@@ -38,7 +36,6 @@ struct UplinkView: View {
             ScrollView {
                 VStack(spacing: AbundanceSpacing.md) {
                     savedCard
-                    if store.stationUploadConfigured { uploadCard }
                     networksCard
                 }
                 .padding(AbundanceSpacing.lg)
@@ -123,39 +120,6 @@ struct UplinkView: View {
         }
     }
 
-    // MARK: Station upload
-
-    private var uploadBinding: Binding<Bool> {
-        Binding(
-            get: { store.stationUploadEnabled },
-            set: { enabled in
-                togglingUpload = true
-                Task {
-                    await store.setStationUploadEnabled(enabled)
-                    togglingUpload = false
-                }
-            }
-        )
-    }
-
-    private var uploadCard: some View {
-        AbundanceCard {
-            VStack(alignment: .leading, spacing: AbundanceSpacing.xs) {
-                SectionHeader("Station upload")
-                Toggle(isOn: uploadBinding) {
-                    Text("Upload to broker")
-                        .font(AbundanceFont.label)
-                        .foregroundStyle(theme.textPrimary)
-                }
-                .disabled(togglingUpload)
-                Text("Pausing resumes offloading to phone.")
-                    .font(AbundanceFont.caption)
-                    .foregroundStyle(theme.textTertiary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
     // MARK: networks in range
 
     private var networksCard: some View {
@@ -179,7 +143,7 @@ struct UplinkView: View {
                     // 1.1.11+: the two Wi-Fi interfaces share one radio and
                     // an uplink would drag the SoftAP onto its channel, so
                     // the device refuses joins outright (409 station_disabled).
-                    Text("This firmware hosts the camera's own network only. Joining an uplink is disabled, so Station upload cannot run; scanning and forgetting still work.")
+                    Text("This firmware hosts the camera's own network only. Joining an uplink is disabled; scanning and forgetting still work.")
                         .font(AbundanceFont.caption)
                         .foregroundStyle(theme.textDanger)
                         .padding(.bottom, AbundanceSpacing.sm)

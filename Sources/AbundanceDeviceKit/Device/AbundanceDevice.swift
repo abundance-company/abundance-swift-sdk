@@ -19,8 +19,9 @@ public actor AbundanceDevice {
     public nonisolated let settings: SettingsControl
     /// Session offload, logs, discard; requires `offload`.
     public nonisolated let recordings: SessionOffload
-    /// Wi-Fi uplink + upload broker settings; requires `config`, firmware
-    /// 1.1.0+. Joining an uplink is refused from 1.1.11 on.
+    /// Wi-Fi uplink scan/join/forget; requires `config`, firmware 1.1.0+.
+    /// Joining an uplink is refused from 1.1.11 on; Station upload is gone
+    /// from 1.2.0.
     public nonisolated let station: StationControl
     /// Storage breakdown, reboot, shutdown, SD eject, firmware update;
     /// requires `control` (`metrics` for storage and the update verdict).
