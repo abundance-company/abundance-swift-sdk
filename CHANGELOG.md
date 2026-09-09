@@ -90,11 +90,14 @@ SDK-visible; see the firmware changelog for the on-device story.
   (delivered). `ack(_:segment:)` picks the right one from the manifest
   entry, including the five-hash form when a 1.1.x card lists an MCAP.
 - **Time anchors** send `previous_round_trip_ns` — the measured round trip
-  of the previous anchor call in the same exchange — so the device can
-  widen or drop a slow anchor. Cadence stays 15 s. `RecordingControl` and
-  `TimeSync` document the 1.2 rules: an anchor within 30 s before start,
-  and anchors flowing for the whole recording or the session publishes
-  with device-clock timestamps.
+  of the previous anchor call, in the same exchange or the one before it —
+  so the device can widen or drop a slow anchor, and decode the response's
+  `previous_anchor` verdict (`{round_trip_ns, uncertainty_ns, dropped}`;
+  `TimeSynchronization.previousAnchorDropped`). Cadence: one anchor every
+  15 s during recording, a burst of three before start (and at stop).
+  `RecordingControl` and `TimeSync` document the 1.2 rules: an anchor
+  within 30 s before start, and anchors flowing for the whole recording or
+  the session publishes with device-clock timestamps.
 - **Session logs** may now list `start-time-anchors.json`,
   `live-time-anchors.json`, and `end-time-anchors.json` beside
   `clock-model.json`; `logs(_:)` and the courier take them like any other

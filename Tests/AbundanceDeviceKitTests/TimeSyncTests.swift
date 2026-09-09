@@ -92,6 +92,78 @@ final class TimeSyncTests: XCTestCase {
         XCTAssertEqual(harness.requests[1].uncertaintyNs, 4_000_000)
     }
 
+    func testLastRoundTripSeedsTheNextSync() async throws {
+        // Single-anchor ticks (maintainAnchors) must still correct each
+        // other: the first sample of a later sync reports the last round
+        // trip the previous sync measured.
+        let harness = Harness()
+        let sync = makeSync(harness: harness, roundTripNanoseconds: 8_000_000)
+        _ = try await sync.sync(samples: 1)
+        _ = try await sync.sync(samples: 1)
+        _ = try await sync.sync(samples: 2)
+
+        XCTAssertNil(harness.requests[0].previousRoundTripNs)
+        XCTAssertEqual(harness.requests[1].previousRoundTripNs, 8_000_000)
+        XCTAssertEqual(harness.requests[2].previousRoundTripNs, 8_000_000)
+        XCTAssertEqual(harness.requests[3].previousRoundTripNs, 8_000_000)
+    }
+
+    func testMaintainAnchorsPostsOneAnchorPerTick() async throws {
+        let harness = Harness()
+        let sync = makeSync(harness: harness, roundTripNanoseconds: 8_000_000)
+        let ticker = Task { await sync.maintainAnchors(every: .milliseconds(5)) }
+        // Enough wall time for several ticks; the assertions stay loose.
+        try await Task.sleep(for: .milliseconds(120))
+        ticker.cancel()
+        await ticker.value
+
+        let requests = harness.requests
+        XCTAssertGreaterThanOrEqual(requests.count, 2)
+        // Never a burst: with a constant 8 ms path, every request after the
+        // first carries that measured round trip and the tight adjustment —
+        // which a fresh three-sample burst per tick would also do, so the
+        // count is the discriminator: ticks × 1, not ticks × 3.
+        XCTAssertNil(requests[0].previousRoundTripNs)
+        for request in requests.dropFirst() {
+            XCTAssertEqual(request.previousRoundTripNs, 8_000_000)
+            XCTAssertEqual(request.uncertaintyNs, 4_000_000)
+        }
+        // Ticks are 5 ms apart over ~120 ms: a 3-sample burst per tick
+        // would have produced well over 24 requests.
+        XCTAssertLessThanOrEqual(requests.count, 30)
+    }
+
+    func testPreviousAnchorVerdictIsSurfaced() async throws {
+        // The device reports what it did to the previous anchor; the
+        // synchronization value carries the drop verdict of the last
+        // response (nil when the response had none).
+        let harness = Harness()
+        let sync = TimeSync(
+            exchange: { request in
+                harness.record(request)
+                let previous = request.previousRoundTripNs.map {
+                    PreviousAnchor(roundTripNanoseconds: $0, uncertaintyNanoseconds: $0 / 2, dropped: $0 > 1_000_000_000)
+                }
+                return TimeAnchor(
+                    timeSynced: true,
+                    bootID: "boot-1",
+                    utcUnixNanoseconds: request.unixNs,
+                    fpgaNanoseconds: 42,
+                    uncertaintyNanoseconds: request.uncertaintyNs,
+                    previousAnchor: previous
+                )
+            },
+            unixEpochNanoseconds: { 1_000_000_000_000 },
+            monotonicNanoseconds: { harness.tick(step: 1_500_000_000) }
+        )
+        let first = try await sync.sync(samples: 1)
+        XCTAssertNil(first.previousAnchorDropped)
+        // A 1.5 s path: the device drops the anchor the next request reports.
+        let second = try await sync.sync(samples: 1)
+        XCTAssertEqual(harness.requests[1].previousRoundTripNs, 1_500_000_000)
+        XCTAssertEqual(second.previousAnchorDropped, true)
+    }
+
     func testLaterSamplesReportThePreviousRoundTrip() async throws {
         let harness = Harness()
         let sync = makeSync(harness: harness, roundTripNanoseconds: 8_000_000)

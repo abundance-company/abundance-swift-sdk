@@ -12,8 +12,11 @@ session offloads; its `utc_fit` says whether the timestamps are UTC or
 device-clock. Cards written by 1.0.x and 1.1.x are still readable (the
 courier keeps the legacy `.ts` triple, the 1.1.x MCAP-beside-sources shape,
 and retired MCAP-only sessions), but new recordings follow the 1.2 shape.
-The preview decodes H.265 and H.264, and the settings surface follows the
-1.1.19 ranges. See `CHANGELOG.md` for the API deltas.
+The preview decodes H.265 and H.264. The settings surface carries the
+device's own accepted ranges (`DeviceSettings.accepted`); on 1.2 firmware
+those are anti-flicker 50/60 Hz, video bitrate 2–10 Mbps per eye, PWM
+mitigation (50 Hz only), and the nine AE knobs — unchanged since 1.1.19.
+See `CHANGELOG.md` for the API deltas.
 
 SDK reference: https://abundance.company/swift-sdk
 Device API: https://abundance.company/api

@@ -49,21 +49,25 @@ struct TimeSync: Sendable {
     /// round trip, and that same half is reported as the anchor's
     /// uncertainty. The first exchange (1 s uncertainty) measures the path.
     ///
-    /// Each anchor after the first also reports the previous anchor's
-    /// measured round trip (`previous_round_trip_ns`, firmware 1.2.0+): the
-    /// device widens that anchor's uncertainty to what the path actually
-    /// cost and drops it outright when the round trip exceeded 1 s, so a
-    /// stalled request never dates the session. Older firmware ignores the
+    /// Every anchor except the very first also reports the previous
+    /// anchor's measured round trip (`previous_round_trip_ns`, firmware
+    /// 1.2.0+) — the last one of this call, or of the previous call when
+    /// this is the first sample, so the single anchors `maintainAnchors`
+    /// posts correct each other across calls. The device widens that
+    /// anchor's uncertainty to what the path actually cost and drops it
+    /// outright when the round trip exceeded 1 s, so a stalled request never
+    /// dates the session; its verdict comes back as `previous_anchor` and
+    /// is surfaced as `previousAnchorDropped`. Older firmware ignores the
     /// field.
     ///
-    /// The best round trip is remembered across calls, so later syncs start
-    /// tight.
+    /// The best and the last round trip are remembered across calls, so
+    /// later syncs start tight and the correction chain never breaks.
     @discardableResult
     func sync(samples: Int = 3) async throws -> TimeSynchronization {
         guard samples > 0 else { throw TimeSynchronizationError.invalidSampleCount }
 
         var bestRoundTrip = await rttCache.best
-        var previousRoundTrip: UInt64?
+        var previousRoundTrip = await rttCache.last
         var final: TimeSynchronization?
 
         for _ in 0..<samples {
@@ -100,23 +104,26 @@ struct TimeSync: Sendable {
                 roundTripNanoseconds: Int64(roundTrip),
                 bestRoundTripNanoseconds: Int64(bestRoundTrip ?? roundTrip),
                 appliedAdjustmentNanoseconds: Int64(adjustment),
-                uncertaintyNanoseconds: anchor.uncertaintyNanoseconds
+                uncertaintyNanoseconds: anchor.uncertaintyNanoseconds,
+                previousAnchorDropped: anchor.previousAnchor?.dropped
             )
         }
 
         // samples is validated above; finishing without an exchange is an
         // internal invariant violation, not a recoverable state.
         guard let final else { throw TimeSynchronizationError.invalidSampleCount }
-        if let bestRoundTrip {
-            await rttCache.update(bestRoundTrip)
+        if let bestRoundTrip, let previousRoundTrip {
+            await rttCache.update(best: bestRoundTrip, last: previousRoundTrip)
         }
         return final
     }
 
     /// Cadence while recording — the device fits the whole session's anchors
-    /// once at stop, so they must keep arriving (about every 15 s) for the
-    /// session to publish with UTC timestamps at all. Runs until the
-    /// surrounding task is cancelled.
+    /// once at stop, so they must keep arriving (one every 15 s) for the
+    /// session to publish with UTC timestamps at all. Each tick posts ONE
+    /// anchor (the three-sample burst is for the pre-start sync); it carries
+    /// the previous tick's round trip, so the chain of corrections holds
+    /// across ticks. Runs until the surrounding task is cancelled.
     ///
     /// A failed tick is skipped, not surfaced: start/stop still fail loudly
     /// on their own sync, and a gap costs fit quality, not the recording.
@@ -127,7 +134,7 @@ struct TimeSync: Sendable {
             } catch {
                 return
             }
-            _ = try? await sync()
+            _ = try? await sync(samples: 1)
         }
     }
 
@@ -141,6 +148,9 @@ struct TimeAnchor: Sendable, Equatable, Decodable {
     let utcUnixNanoseconds: Int64
     let fpgaNanoseconds: Int64
     let uncertaintyNanoseconds: Int64
+    /// What the device did to the anchor before this one, present only when
+    /// the request carried `previous_round_trip_ns` (firmware 1.2.0+).
+    let previousAnchor: PreviousAnchor?
 
     private enum CodingKeys: String, CodingKey {
         case timeSynced
@@ -149,6 +159,7 @@ struct TimeAnchor: Sendable, Equatable, Decodable {
         case fpgaNs
         case monotonicNs
         case uncertaintyNs
+        case previousAnchor
     }
 
     init(from decoder: Decoder) throws {
@@ -166,6 +177,7 @@ struct TimeAnchor: Sendable, Equatable, Decodable {
         }
         uncertaintyNanoseconds = try container.decodeIfPresent(Int64.self, forKey: .uncertaintyNs)
             ?? 1_000_000_000
+        previousAnchor = try container.decodeIfPresent(PreviousAnchor.self, forKey: .previousAnchor)
     }
 
     init(
@@ -173,13 +185,45 @@ struct TimeAnchor: Sendable, Equatable, Decodable {
         bootID: String,
         utcUnixNanoseconds: Int64,
         fpgaNanoseconds: Int64,
-        uncertaintyNanoseconds: Int64
+        uncertaintyNanoseconds: Int64,
+        previousAnchor: PreviousAnchor? = nil
     ) {
         self.timeSynced = timeSynced
         self.bootID = bootID
         self.utcUnixNanoseconds = utcUnixNanoseconds
         self.fpgaNanoseconds = fpgaNanoseconds
         self.uncertaintyNanoseconds = uncertaintyNanoseconds
+        self.previousAnchor = previousAnchor
+    }
+}
+
+/// The device's correction of the previous anchor (`previous_anchor` on the
+/// `POST /v1/time` response, firmware 1.2.0+, internal/httpapi/time.go):
+/// the round trip it was told, the uncertainty the anchor now carries (at
+/// least half that round trip), and whether the anchor was dropped instead
+/// because the round trip exceeded 1 s.
+struct PreviousAnchor: Sendable, Equatable, Decodable {
+    let roundTripNanoseconds: Int64
+    let uncertaintyNanoseconds: Int64
+    let dropped: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case roundTripNs
+        case uncertaintyNs
+        case dropped
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        roundTripNanoseconds = try container.decode(Int64.self, forKey: .roundTripNs)
+        uncertaintyNanoseconds = try container.decodeIfPresent(Int64.self, forKey: .uncertaintyNs) ?? 0
+        dropped = try container.decodeIfPresent(Bool.self, forKey: .dropped) ?? false
+    }
+
+    init(roundTripNanoseconds: Int64, uncertaintyNanoseconds: Int64, dropped: Bool) {
+        self.roundTripNanoseconds = roundTripNanoseconds
+        self.uncertaintyNanoseconds = uncertaintyNanoseconds
+        self.dropped = dropped
     }
 }
 
@@ -192,6 +236,10 @@ struct TimeSynchronization: Sendable, Equatable {
     let bestRoundTripNanoseconds: Int64
     let appliedAdjustmentNanoseconds: Int64
     let uncertaintyNanoseconds: Int64
+    /// The device dropped the anchor before the last one of this call (its
+    /// reported round trip exceeded 1 s). Nil when the last response carried
+    /// no `previous_anchor`: nothing was reported, or firmware before 1.2.
+    let previousAnchorDropped: Bool?
 }
 
 /// Client-side synchronization failures. Surfaced to customers as
@@ -206,18 +254,21 @@ enum TimeSynchronizationError: Error, Sendable, Equatable {
 struct AnchorRequest: Encodable, Sendable, Equatable {
     let unixNs: Int64
     let uncertaintyNs: Int64
-    /// Measured round trip of the previous anchor call in the same exchange
-    /// (`previous_round_trip_ns`, firmware 1.2.0+); omitted from the wire on
-    /// the first sample.
+    /// Measured round trip of the previous anchor call — earlier in this
+    /// exchange, or the last of the previous one (`previous_round_trip_ns`,
+    /// firmware 1.2.0+); omitted from the wire until one was measured.
     var previousRoundTripNs: Int64? = nil
 }
 
-/// Remembers the best observed round trip across syncs so every later
-/// exchange starts with a tight adjustment.
+/// Remembers the best observed round trip across syncs, so every later
+/// exchange starts with a tight adjustment, and the last one, so the next
+/// exchange's first anchor can still report it.
 actor RTTCache {
     private(set) var best: UInt64?
+    private(set) var last: UInt64?
 
-    func update(_ value: UInt64) {
-        best = min(best ?? value, value)
+    func update(best newBest: UInt64, last newLast: UInt64) {
+        best = min(best ?? newBest, newBest)
+        last = newLast
     }
 }

@@ -523,6 +523,36 @@ final class WireDecodingTests: XCTestCase {
         XCTAssertEqual(anchor.uncertaintyNanoseconds, 3_500_000)
     }
 
+    func testTimeAnchorDecodesPreviousAnchorVerdict() throws {
+        // internal/httpapi/time.go: present only when the request carried
+        // previous_round_trip_ns; {round_trip_ns, uncertainty_ns, dropped}.
+        let corrected = """
+        { "time_synced": true, "boot_id": "b", "utc_unix_ns": 1784873042123456789,
+          "fpga_ns": 8123456789012, "uncertainty_ns": 3500000,
+          "previous_anchor": { "round_trip_ns": 9000000, "uncertainty_ns": 4500000, "dropped": false } }
+        """
+        let anchor = try JSONDecoder.abundance.decode(TimeAnchor.self, from: Data(corrected.utf8))
+        XCTAssertEqual(
+            anchor.previousAnchor,
+            PreviousAnchor(roundTripNanoseconds: 9_000_000, uncertaintyNanoseconds: 4_500_000, dropped: false)
+        )
+
+        let dropped = """
+        { "time_synced": true, "boot_id": "b", "utc_unix_ns": 1784873042123456789,
+          "fpga_ns": 8123456789012, "uncertainty_ns": 3500000,
+          "previous_anchor": { "round_trip_ns": 1200000000, "uncertainty_ns": 3500000, "dropped": true } }
+        """
+        let droppedAnchor = try JSONDecoder.abundance.decode(TimeAnchor.self, from: Data(dropped.utf8))
+        XCTAssertEqual(droppedAnchor.previousAnchor?.dropped, true)
+        XCTAssertEqual(droppedAnchor.previousAnchor?.roundTripNanoseconds, 1_200_000_000)
+
+        // Absent on the first anchor of a boot and on older firmware.
+        let plain = """
+        { "time_synced": true, "boot_id": "b", "utc_unix_ns": 1, "fpga_ns": 2, "uncertainty_ns": 3 }
+        """
+        XCTAssertNil(try JSONDecoder.abundance.decode(TimeAnchor.self, from: Data(plain.utf8)).previousAnchor)
+    }
+
     func testTimeAnchorDecodesFirmware106FieldName() throws {
         let json = """
         { "time_synced": true, "boot_id": "b", "utc_unix_ns": 1784873042123456789,

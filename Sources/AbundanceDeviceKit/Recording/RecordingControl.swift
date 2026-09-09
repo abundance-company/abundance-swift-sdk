@@ -22,10 +22,10 @@ public struct RecordingControl: Sendable {
         self.clock = RecordingClock(time: time)
     }
 
-    /// The full prescribed flow in one call: three fresh time anchors, then
-    /// `POST /v1/recording/start` (the gate requires an anchor ≤ 30 s old on
-    /// the current boot). While recording, anchors keep flowing every 15 s so
-    /// long sessions still get a tight clock fit.
+    /// The full prescribed flow in one call: a burst of three fresh time
+    /// anchors, then `POST /v1/recording/start` (the gate requires an anchor
+    /// ≤ 30 s old on the current boot). While recording, one anchor every
+    /// 15 s keeps flowing so long sessions still get a tight clock fit.
     ///
     /// Idempotent: `changed: false` means the device was already recording —
     /// a result, not an error. Pre-gates surface as retryable
