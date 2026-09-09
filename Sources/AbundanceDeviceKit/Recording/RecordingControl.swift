@@ -6,6 +6,13 @@ import Foundation
 /// The clock is handled for you: `start()` sends fresh UTC anchors before
 /// starting and keeps them topped up in the background while recording;
 /// `stop()` sends the closing anchors that date the session's tail.
+///
+/// The device requires an anchor within the 30 s before `start()` (else
+/// `412 time_not_synced`) and fits UTC once, at stop, from every anchor of
+/// the session — so the app must stay connected and anchoring (every 15 s,
+/// which `start()` arranges) for the whole recording. A session whose
+/// anchors ran dry still publishes and offloads, with device-clock
+/// timestamps and `utc_fit` reporting why.
 public struct RecordingControl: Sendable {
     private let connection: DeviceConnection
     private let clock: RecordingClock
@@ -22,7 +29,11 @@ public struct RecordingControl: Sendable {
     ///
     /// Idempotent: `changed: false` means the device was already recording —
     /// a result, not an error. Pre-gates surface as retryable
-    /// `.device(.timeNotSynced / .cameraAbsent / .sdAbsent)`.
+    /// `.device(.timeNotSynced / .cameraAbsent / .sdAbsent)`, plus
+    /// `.device(.recorderStopping)` while a previous stop is still tearing
+    /// the recorder down (firmware 1.2.0+; retry once `recording.state` is
+    /// idle) and non-retryable `.device(.rebootRequired)` on the boot that
+    /// applied a firmware update.
     @discardableResult
     public func start() async throws -> RecordingChange {
         try await clock.syncForStart()
@@ -32,9 +43,10 @@ public struct RecordingControl: Sendable {
     }
 
     /// Closing anchors first (they close the clock fit that dates every
-    /// timestamp in the session), then `POST /v1/recording/stop`. The device
-    /// converts and publishes on its own afterwards: watch `telemetry` events
-    /// for progress and `sessionPublished` for done.
+    /// timestamp in the session), then `POST /v1/recording/stop`. Returns
+    /// with state `.stopping` (firmware 1.2.0+): the recorder tears down in
+    /// the background and the device publishes on its own afterwards; watch
+    /// `telemetry` events for progress and `sessionPublished` for done.
     @discardableResult
     public func stop() async throws -> RecordingChange {
         await clock.endMaintenance()

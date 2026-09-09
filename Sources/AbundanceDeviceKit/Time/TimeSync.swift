@@ -4,6 +4,12 @@ import Foundation
 /// `RecordingControl`. The device has no battery-backed clock; these anchors
 /// are what date every timestamp in a published session. The SDK runs the
 /// prescribed exchange itself — customers never operate the clock.
+///
+/// The device's rules (firmware 1.2.0): `recording.start()` is refused with
+/// `time_not_synced` unless an anchor arrived within the last 30 s, and the
+/// UTC fit runs once at stop over every anchor of the session, so anchors
+/// must keep flowing for the whole recording (`maintainAnchors`) or the
+/// session publishes with device-clock timestamps (`utc_fit` failed).
 struct TimeSync: Sendable {
     typealias Exchange = @Sendable (AnchorRequest) async throws -> TimeAnchor
 
@@ -43,6 +49,13 @@ struct TimeSync: Sendable {
     /// round trip, and that same half is reported as the anchor's
     /// uncertainty. The first exchange (1 s uncertainty) measures the path.
     ///
+    /// Each anchor after the first also reports the previous anchor's
+    /// measured round trip (`previous_round_trip_ns`, firmware 1.2.0+): the
+    /// device widens that anchor's uncertainty to what the path actually
+    /// cost and drops it outright when the round trip exceeded 1 s, so a
+    /// stalled request never dates the session. Older firmware ignores the
+    /// field.
+    ///
     /// The best round trip is remembered across calls, so later syncs start
     /// tight.
     @discardableResult
@@ -50,6 +63,7 @@ struct TimeSync: Sendable {
         guard samples > 0 else { throw TimeSynchronizationError.invalidSampleCount }
 
         var bestRoundTrip = await rttCache.best
+        var previousRoundTrip: UInt64?
         var final: TimeSynchronization?
 
         for _ in 0..<samples {
@@ -68,7 +82,8 @@ struct TimeSync: Sendable {
             let started = monotonicNanoseconds()
             let anchor = try await exchange(AnchorRequest(
                 unixNs: unixNanoseconds,
-                uncertaintyNs: Int64(uncertainty)
+                uncertaintyNs: Int64(uncertainty),
+                previousRoundTripNs: previousRoundTrip.map { Int64(min($0, UInt64(Int64.max))) }
             ))
             let finished = monotonicNanoseconds()
 
@@ -76,6 +91,7 @@ struct TimeSync: Sendable {
             guard finished >= started else { throw TimeSynchronizationError.nonMonotonicClock }
 
             let roundTrip = finished - started
+            previousRoundTrip = roundTrip
             bestRoundTrip = min(bestRoundTrip ?? roundTrip, roundTrip)
             final = TimeSynchronization(
                 bootID: anchor.bootID,
@@ -97,11 +113,13 @@ struct TimeSync: Sendable {
         return final
     }
 
-    /// Cadence for long recordings — more anchors, tighter clock fit. Runs
-    /// until the surrounding task is cancelled.
+    /// Cadence while recording — the device fits the whole session's anchors
+    /// once at stop, so they must keep arriving (about every 15 s) for the
+    /// session to publish with UTC timestamps at all. Runs until the
+    /// surrounding task is cancelled.
     ///
-    /// A failed tick is skipped, not surfaced: this loop only *tightens* the
-    /// fit, and start/stop still fail loudly on their own sync.
+    /// A failed tick is skipped, not surfaced: start/stop still fail loudly
+    /// on their own sync, and a gap costs fit quality, not the recording.
     func maintainAnchors(every interval: Duration = .seconds(15)) async {
         while !Task.isCancelled {
             do {
@@ -188,6 +206,10 @@ enum TimeSynchronizationError: Error, Sendable, Equatable {
 struct AnchorRequest: Encodable, Sendable, Equatable {
     let unixNs: Int64
     let uncertaintyNs: Int64
+    /// Measured round trip of the previous anchor call in the same exchange
+    /// (`previous_round_trip_ns`, firmware 1.2.0+); omitted from the wire on
+    /// the first sample.
+    var previousRoundTripNs: Int64? = nil
 }
 
 /// Remembers the best observed round trip across syncs so every later
