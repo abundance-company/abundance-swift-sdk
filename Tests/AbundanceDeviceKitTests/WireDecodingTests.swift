@@ -44,14 +44,28 @@ final class WireDecodingTests: XCTestCase {
         XCTAssertNil(snapshot.network)
     }
 
-    func testSnapshotDecodesFactoryUUIDWhenPresent() throws {
-        let json = """
-        { "meta": { "boot_id": "b", "device_uptime_s": 1, "time_synced": true,
-                    "factory_uuid": "abcdef0123456789" } }
+    func testIdentityDecodesFactoryUUIDFromCapabilities() throws {
+        // factory_uuid rides on GET /v1/capabilities (metrics.StaticSnapshot,
+        // omitempty), never on /v1/status.
+        let provisioned = """
+        { "device_id": "7f3c1e2a", "factory_uuid": "abcdef0123456789",
+          "firmware_version": "1.2.0", "capabilities": ["metrics", "control", "config", "offload"] }
         """
-        let snapshot = try JSONDecoder.abundance.decode(DeviceSnapshot.self, from: Data(json.utf8))
-        XCTAssertEqual(snapshot.factoryUUID, "abcdef0123456789")
-        XCTAssertEqual(snapshot.meta?.factoryUuid, "abcdef0123456789")
+        let identity = DeviceIdentity(
+            try JSONDecoder.abundance.decode(WireIdentity.self, from: Data(provisioned.utf8))
+        )
+        XCTAssertEqual(identity.deviceID, "7f3c1e2a")
+        XCTAssertEqual(identity.factoryUUID, "abcdef0123456789")
+        XCTAssertEqual(identity.firmwareVersion, "1.2.0")
+        XCTAssertEqual(identity.capabilities, [.metrics, .control, .config, .offload])
+
+        let unprovisioned = """
+        { "device_id": "7f3c1e2a", "firmware_version": "1.2.0", "capabilities": ["metrics"] }
+        """
+        let bare = DeviceIdentity(
+            try JSONDecoder.abundance.decode(WireIdentity.self, from: Data(unprovisioned.utf8))
+        )
+        XCTAssertNil(bare.factoryUUID)
     }
 
     func testSnapshotWithAbsentGroupsAndUnknownState() throws {
@@ -153,6 +167,21 @@ final class WireDecodingTests: XCTestCase {
         }
         XCTAssertEqual(device.code, .ptsCacheMissing)
         XCTAssertFalse(device.retryable)
+        XCTAssertFalse(device.code.isHashMismatch)
+    }
+
+    func testBadProofEnvelope() throws {
+        // In the device's status table (internal/httpx/errors.go, 403); no
+        // shipped handler emits it, but it must not decode as .unknown.
+        let json = """
+        { "error": { "code": "bad_proof", "message": "proof rejected", "retryable": false } }
+        """
+        let error = DeviceConnection.error(status: 403, body: Data(json.utf8))
+        guard case .device(let device) = error else {
+            return XCTFail("expected .device, got \(error)")
+        }
+        XCTAssertEqual(device.code, .badProof)
+        XCTAssertEqual(device.code.rawValue, "bad_proof")
         XCTAssertFalse(device.code.isHashMismatch)
     }
 
@@ -292,6 +321,20 @@ final class WireDecodingTests: XCTestCase {
         """
         let manifest = try JSONDecoder.abundance.decode(RecordingManifest.self, from: Data(json.utf8))
         XCTAssertNil(manifest.videoBitrateMbps)
+    }
+
+    func testManifestIdentityFieldsDefaultToEmptyWhenAbsent() throws {
+        // Identity is informational; a manifest that omits it still offloads.
+        let json = """
+        { "version": 2, "capture_profile": 2, "state": "published", "session_id": "s000003_cdefab",
+          "recovered": false, "dropped_segment_indices": [], "utc_accuracy_ns": 1,
+          "absolute_uvc_latency_calibrated": true, "imu_time_offset_ns": 0, "segments": [] }
+        """
+        let manifest = try JSONDecoder.abundance.decode(RecordingManifest.self, from: Data(json.utf8))
+        XCTAssertEqual(manifest.deviceId, "")
+        XCTAssertEqual(manifest.factoryUuid, "")
+        XCTAssertEqual(manifest.cameraFirmwareVersion, "")
+        XCTAssertEqual(manifest.nanopiFirmwareVersion, "")
     }
 
     func testUnrecognizedSegmentShapeHasNoKind() {
@@ -451,6 +494,7 @@ final class WireDecodingTests: XCTestCase {
             ("right_sha_mismatch", .rightShaMismatch), ("mcap_sha_mismatch", .mcapShaMismatch),
             ("too_large", .tooLarge),
             ("recorder_stopping", .recorderStopping), ("pts_cache_missing", .ptsCacheMissing),
+            ("bad_proof", .badProof),
         ]
         for (raw, code) in pairs {
             XCTAssertEqual(ErrorCode(raw), code)
@@ -586,6 +630,56 @@ final class WireDecodingTests: XCTestCase {
         XCTAssertFalse(failed.isStandalone)
     }
 
+    func testLiveReasonPinsTheFirmwareFormatString() {
+        // internal/store/index.go, describeUnpublished:
+        //   fmt.Sprintf("recording in progress; %d segments offerable", offerable)
+        // isRecording keys off the prefix and offerableSegments off the
+        // tail; a reword on the firmware side must fail here, not in the
+        // field.
+        for count in [0, 1, 2, 12] {
+            let session = RecordingSession(
+                id: "s000010_livesa", segmentCount: count, totalBytes: 1, state: .incomplete,
+                reason: "recording in progress; \(count) segments offerable", retryable: true
+            )
+            XCTAssertTrue(session.isRecording, "count \(count)")
+            XCTAssertEqual(session.offerableSegments, count)
+        }
+        XCTAssertEqual(RecordingSession.offerableMarker, " segments offerable")
+
+        // A reworded tail reads as "nothing offerable", never as segmentCount.
+        let reworded = RecordingSession(
+            id: "s", segmentCount: 4, totalBytes: 1, state: .incomplete,
+            reason: "recording in progress; 4 pairs sealed", retryable: true
+        )
+        XCTAssertTrue(reworded.isRecording)
+        XCTAssertEqual(reworded.offerableSegments, 0)
+
+        // A ready session never offers live pairs, whatever its reason.
+        let ready = RecordingSession(
+            id: "s", segmentCount: 4, totalBytes: 1, state: .ready,
+            reason: "recording in progress; 4 segments offerable"
+        )
+        XCTAssertFalse(ready.isRecording)
+        XCTAssertEqual(ready.offerableSegments, 0)
+    }
+
+    func testOfferableSegmentsIgnoresSegmentCountOnRollingManifestCard() async throws {
+        // A 1.1.x card the device is still writing carries a rolling
+        // manifest: stagedSegmentCount falls back to its segment count for
+        // the listing while the ledger offers nothing.
+        StationURLProtocol.handler = { _ in
+            (200, Data("""
+            { "recordings": [
+                { "id": "s000099_47p78o", "segment_count": 3, "total_bytes": 700000000, "state": "incomplete",
+                  "reason": "recording in progress; 0 segments offerable", "retryable": true } ] }
+            """.utf8))
+        }
+        let sessions = try await SessionOffload(connection: testConnection()).list()
+        XCTAssertTrue(sessions[0].isRecording)
+        XCTAssertEqual(sessions[0].segmentCount, 3)
+        XCTAssertEqual(sessions[0].offerableSegments, 0)
+    }
+
     func testRecordingsListOlderFirmwareShapesStillDecode() async throws {
         // A 1.1.x card with a rolling manifest, and a 1.1.x-era entry with
         // neither utc_fit nor retryable.
@@ -691,6 +785,123 @@ final class WireDecodingTests: XCTestCase {
             // expected
         } catch {
             XCTFail("unexpected error \(error)")
+        }
+    }
+
+    // MARK: - Courier against a stubbed device
+
+    /// A partial manifest whose two pairs are tiny known byte strings, so
+    /// the download verifier is exercised for real.
+    private static let liveVideos: [String: Data] = [
+        "s000010_livesa_00000_left.ts": Data("left-0".utf8),
+        "s000010_livesa_00000_right.ts": Data("right-0".utf8),
+        "s000010_livesa_00001_left.ts": Data("left-1".utf8),
+        "s000010_livesa_00001_right.ts": Data("right-1".utf8),
+    ]
+    private static let livePartialManifest = """
+    {"version":2,"state":"recording","session_id":"s000010_livesa","device_id":"","factory_uuid":"","camera_firmware_version":"","nanopi_firmware_version":"","recovered":false,"dropped_segment_indices":[],"utc_accuracy_ns":0,"absolute_uvc_latency_calibrated":false,"imu_time_offset_ns":0,"capture_profile":2,"segments":[{"index":0,"video_left":{"name":"s000010_livesa_00000_left.ts","size_bytes":6,"sha256":"6357027065860dad97ff27ed7f8c2358cf462dca0c6d70c059b3f8a67d3a0fe7"},"video_right":{"name":"s000010_livesa_00000_right.ts","size_bytes":7,"sha256":"a74c4477017c3affb7005d364b87fe9e1dc8a329322d66b7e69200e6254b7fd2"}},{"index":1,"video_left":{"name":"s000010_livesa_00001_left.ts","size_bytes":6,"sha256":"22e50bb65158a5bb78bf8e76ee5680332f6e27784b39325ed9943a6e81cd0f4b"},"video_right":{"name":"s000010_livesa_00001_right.ts","size_bytes":7,"sha256":"71fb77dd8ea71a7e791a396cc3ca76ba42e3c5de879700e1b674e2b299aad5e0"}}]}
+    """
+
+    private func scratchDirectory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appending(path: "AbundanceDeviceKitTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    func testLiveDrainSkipsPTSCacheMissingPairAndContinues() async throws {
+        // docs/per-segment-release.md §2.3: mid-session acks are order-free,
+        // so a pair the device refuses (pts_cache_missing) is skipped and
+        // the next one still acks. Its videos stay on disk for the post-stop run.
+        let directory = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let acks = Acks()
+        StationURLProtocol.handler = { request in
+            let path = request.url?.path ?? ""
+            let method = request.httpMethod ?? ""
+            switch (method, path) {
+            case ("GET", "/v1/recordings/s000010_livesa/manifest"):
+                return (200, Data(Self.livePartialManifest.utf8))
+            case ("GET", _) where path.hasSuffix("/video/left") || path.hasSuffix("/video/right"):
+                // …/segments/{i}/video/{eye} → the fixture's file name.
+                let parts = path.split(separator: "/")
+                let index = parts[parts.count - 3]
+                let eye = parts[parts.count - 1]
+                let name = "s000010_livesa_\(String(repeating: "0", count: 5 - index.count))\(index)_\(eye).ts"
+                guard let bytes = Self.liveVideos[name] else { return (404, Data()) }
+                return (200, bytes)
+            case ("DELETE", "/v1/recordings/s000010_livesa/segments/0"):
+                acks.record(path)
+                return (409, Data("""
+                { "error": { "code": "pts_cache_missing",
+                             "message": "segment cannot be released mid-session: its frame-time cache is missing; offload it after stop",
+                             "retryable": false } }
+                """.utf8))
+            case ("DELETE", "/v1/recordings/s000010_livesa/segments/1"):
+                acks.record(path)
+                return (200, Data(#"{"acked":true}"#.utf8))
+            default:
+                XCTFail("unexpected \(method) \(path)")
+                return (500, Data())
+            }
+        }
+
+        var phases: [OffloadProgress] = []
+        for try await progress in SessionOffload(connection: testConnection()).liveOffload("s000010_livesa", to: directory) {
+            phases.append(progress)
+        }
+
+        XCTAssertTrue(phases.contains { $0.phase == .skipped(0) && !$0.acked })
+        XCTAssertTrue(phases.contains { $0.phase == .segment(1) && $0.acked })
+        XCTAssertFalse(phases.contains { $0.phase == .segment(0) && $0.acked })
+        XCTAssertEqual(phases.last?.phase, .done)
+        XCTAssertEqual(phases.last?.acked, false)
+        XCTAssertEqual(acks.paths, [
+            "/v1/recordings/s000010_livesa/segments/0",
+            "/v1/recordings/s000010_livesa/segments/1",
+        ])
+        // Both pairs were downloaded and verified before their acks.
+        let session = directory.appending(path: "s000010_livesa")
+        for (name, bytes) in Self.liveVideos {
+            XCTAssertEqual(try Data(contentsOf: session.appending(path: name)), bytes, name)
+        }
+    }
+
+    func testOffloadRefusesLiveManifestClientSide() async throws {
+        let directory = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        StationURLProtocol.handler = { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.url?.path, "/v1/recordings/s000010_livesa/manifest")
+            return (200, Data(Self.livePartialManifest.utf8))
+        }
+        do {
+            for try await _ in SessionOffload(connection: testConnection()).offload("s000010_livesa", to: directory) {}
+            XCTFail("expected sessionStillRecording")
+        } catch AbundanceError.sessionStillRecording(let sessionID) {
+            XCTAssertEqual(sessionID, "s000010_livesa")
+        } catch {
+            XCTFail("unexpected \(error)")
+        }
+        // Nothing was persisted for the refused session.
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: directory.appending(path: "s000010_livesa/session-manifest.json").path
+        ))
+    }
+
+    /// Ack paths in arrival order, recorded from the URLProtocol thread.
+    private final class Acks: @unchecked Sendable {
+        private let lock = NSLock()
+        private var recorded: [String] = []
+        func record(_ path: String) {
+            lock.lock()
+            recorded.append(path)
+            lock.unlock()
+        }
+        var paths: [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return recorded
         }
     }
 

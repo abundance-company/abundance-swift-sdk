@@ -11,8 +11,8 @@ public extension SessionOffload {
     /// Works for every published manifest shape: version-1 triples, dual
     /// capture-profile-2 segments (with or without a 1.1.x MCAP, and with a
     /// video pair already delivered by `liveOffload`), and retired MCAP-only
-    /// 1.1.x sessions. A session still recording is refused with
-    /// `.device(.recordingActive)`: drain it with `liveOffload` and run this
+    /// 1.1.x sessions. A session still recording is refused client-side with
+    /// `.sessionStillRecording`: drain it with `liveOffload` and run this
     /// once it has published.
     ///
     /// A segment whose artifact set this SDK does not recognize is reported
@@ -53,8 +53,12 @@ public extension SessionOffload {
     /// is nothing to drain — nothing sealed yet, or the session has already
     /// published. Call it repeatedly while recording; it is idempotent.
     ///
-    /// A pair the device cannot release yet (`.device(.ptsCacheMissing)`)
-    /// ends the stream with that error; its video offloads after stop.
+    /// A pair the device cannot release yet (its ack answers
+    /// `.device(.ptsCacheMissing)`) is reported as `.skipped` and the walk
+    /// continues with the next pair — mid-session acks need no order. Its
+    /// downloaded videos stay on disk (the post-stop run re-verifies them
+    /// instead of re-downloading) and the segment acks after stop like any
+    /// other; `.done` then carries `acked: false`.
     func liveOffload(
         _ sessionID: String,
         to directory: URL
@@ -92,12 +96,10 @@ private extension SessionOffload {
         if manifest.isLive {
             // A partial manifest carries no CSVs, audio, or fit; persisting
             // it as the session's record, or acking its logs mid-session,
-            // would be wrong. The live half is `liveOffload`.
-            throw AbundanceError.device(DeviceError(
-                code: .recordingActive,
-                message: "session \(sessionID) is still recording; drain it with liveOffload and offload it once it has published",
-                retryable: true
-            ))
+            // would be wrong. The live half is `liveOffload`. This is the
+            // SDK's own refusal, not a device envelope, so it gets its own
+            // case rather than a synthesized `.device(.recordingActive)`.
+            throw AbundanceError.sessionStillRecording(sessionID: sessionID)
         }
         try manifestData.write(
             to: directory.appending(path: "session-manifest.json"),
@@ -139,14 +141,7 @@ private extension SessionOffload {
             // after it can be acked either in this run.
             guard segment.kind != nil else {
                 skipped = true
-                emit(OffloadProgress(
-                    sessionID: sessionID,
-                    phase: .skipped(segment.index),
-                    artifactName: nil,
-                    bytesReceived: 0,
-                    totalBytes: segment.totalBytes,
-                    acked: false
-                ))
+                emit(skippedProgress(sessionID, segment: segment))
                 break
             }
             // `artifacts` omits a delivered video pair: its bytes left the
@@ -222,10 +217,12 @@ private extension SessionOffload {
         ))
     }
 
-    /// The 1.2 live-drain entry point (docs/per-segment-release.md on the
+    /// The 1.2 live-drain entry point (docs/per-segment-release.md §2 on the
     /// firmware side): partial manifest → each sealed pair's two videos →
-    /// two-hash ack. Mid-session acks need no order, so an unrecognized
-    /// segment is skipped and the walk continues.
+    /// two-hash ack. Mid-session acks need no order (§2.3), so a pair that
+    /// cannot be acked now — an artifact set this SDK does not recognize, or
+    /// one the device refuses with `pts_cache_missing` — is reported as
+    /// `.skipped` and the walk continues with the next one.
     func runLiveOffload(
         _ sessionID: String,
         into root: URL,
@@ -237,16 +234,11 @@ private extension SessionOffload {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
             for segment in manifest.segments.sorted(by: { $0.index < $1.index }) {
+                // A 1.2 partial manifest lists only video pairs; anything
+                // else is a shape this SDK cannot build an ack proof for.
                 guard segment.kind == .live else {
                     skipped = true
-                    emit(OffloadProgress(
-                        sessionID: sessionID,
-                        phase: .skipped(segment.index),
-                        artifactName: nil,
-                        bytesReceived: 0,
-                        totalBytes: segment.totalBytes,
-                        acked: false
-                    ))
+                    emit(skippedProgress(sessionID, segment: segment))
                     continue
                 }
                 for (role, artifact) in segment.artifacts {
@@ -265,7 +257,17 @@ private extension SessionOffload {
                         ))
                     }
                 }
-                try await ack(sessionID, segment: segment)
+                do {
+                    try await ack(sessionID, segment: segment)
+                } catch AbundanceError.device(let error) where error.code == .ptsCacheMissing {
+                    // The device lost this pair's frame-time cache and will
+                    // not release it mid-session; the video stays on the
+                    // card and acks after stop with its CSVs. The files just
+                    // downloaded stay on disk for that run to re-verify.
+                    skipped = true
+                    emit(skippedProgress(sessionID, segment: segment))
+                    continue
+                }
                 let groupBytes = segment.totalBytes
                 emit(OffloadProgress(
                     sessionID: sessionID,
@@ -286,5 +288,17 @@ private extension SessionOffload {
             totalBytes: 0,
             acked: !skipped
         ))
+    }
+
+    /// The `.skipped` event for a segment left on the device untouched.
+    func skippedProgress(_ sessionID: String, segment: SegmentInfo) -> OffloadProgress {
+        OffloadProgress(
+            sessionID: sessionID,
+            phase: .skipped(segment.index),
+            artifactName: nil,
+            bytesReceived: 0,
+            totalBytes: segment.totalBytes,
+            acked: false
+        )
     }
 }

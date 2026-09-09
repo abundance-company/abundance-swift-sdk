@@ -25,6 +25,12 @@ public enum AbundanceError: Error, Sendable {
     /// The preview stream violated its wire contract — reconnecting cannot fix
     /// a protocol mismatch.
     case previewProtocolViolation(PreviewStreamError)
+    /// Raised client-side by `SessionOffload.offload(_:to:)`: the session is
+    /// still recording (firmware 1.2.0+), so its manifest is partial and
+    /// nothing about it can be persisted or acked as a whole session. Drain
+    /// its sealed video pairs with `liveOffload(_:to:)` and offload it once
+    /// it has published. The device itself never refuses the manifest read.
+    case sessionStillRecording(sessionID: String)
 }
 
 extension AbundanceError: LocalizedError {
@@ -66,6 +72,9 @@ public enum ErrorCode: Sendable, Hashable {
     case capabilityDenied
     /// Reserved; never emitted by shipped firmware.
     case pairingClosed
+    /// 403 in the device's status table (internal/httpx/errors.go); no
+    /// shipped handler emits it. Reserved.
+    case badProof
     case notFound
     /// Reserved; never emitted by shipped firmware.
     case restartRequired
@@ -121,6 +130,7 @@ public enum ErrorCode: Sendable, Hashable {
         case "unauthorized": self = .unauthorized
         case "capability_denied": self = .capabilityDenied
         case "pairing_closed": self = .pairingClosed
+        case "bad_proof": self = .badProof
         case "not_found": self = .notFound
         case "restart_required": self = .restartRequired
         case "reboot_required": self = .rebootRequired
@@ -160,6 +170,7 @@ public enum ErrorCode: Sendable, Hashable {
         case .unauthorized: "unauthorized"
         case .capabilityDenied: "capability_denied"
         case .pairingClosed: "pairing_closed"
+        case .badProof: "bad_proof"
         case .notFound: "not_found"
         case .restartRequired: "restart_required"
         case .rebootRequired: "reboot_required"

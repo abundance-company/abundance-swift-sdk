@@ -51,9 +51,12 @@ public struct UTCFit: Codable, Sendable, Equatable {
 /// One session as listed by `GET /v1/recordings`.
 public struct RecordingSession: Sendable, Equatable, Identifiable {
     public let id: String
-    /// Segments offerable for offload: every published segment of a ready
-    /// session, the sealed video pairs of one still recording (see
-    /// `isRecording`), 0 otherwise.
+    /// `segment_count` as listed: every published segment of a ready
+    /// session; for one still recording, its sealed video pairs — except on
+    /// a card a 1.1.x device left behind, where the device falls back to
+    /// the rolling manifest's own count while offering nothing (read
+    /// `offerableSegments`, not this, for what `liveOffload` can pull); 0
+    /// otherwise.
     public let segmentCount: Int
     /// Artifact bytes for a ready session; the whole directory tree (what a
     /// discard reclaims) for an incomplete one.
@@ -98,11 +101,23 @@ public struct RecordingSession: Sendable, Equatable, Identifiable {
         state == .incomplete && (reason?.hasPrefix("recording in progress") ?? false)
     }
 
-    /// Sealed video pairs a still-recording session offers right now; 0 when
-    /// the session is not recording.
+    /// Sealed video pairs a still-recording session offers right now, read
+    /// from the device's reason ("recording in progress; N segments
+    /// offerable", internal/store/index.go); 0 when the session is not
+    /// recording or the count cannot be read. Deliberately not
+    /// `segmentCount`: a 1.1.x rolling-manifest card lists a nonzero count
+    /// with "0 segments offerable".
     public var offerableSegments: Int {
-        isRecording ? segmentCount : 0
+        guard isRecording, let reason else { return 0 }
+        guard let marker = reason.range(of: Self.offerableMarker) else { return 0 }
+        let head = reason[..<marker.lowerBound]
+        guard let word = head.split(separator: " ").last, let count = Int(word) else { return 0 }
+        return count
     }
+
+    /// The tail of the device's live-session reason; the integer before it
+    /// is the offerable pair count.
+    static let offerableMarker = " segments offerable"
 
     /// Published with device-clock timestamps (`utcFit` not ok). Offloads
     /// like any other ready session; the CSVs' timestamp column is not UTC.
@@ -164,6 +179,8 @@ public struct RecordingManifest: Decodable, Sendable, Equatable {
     /// The exact correction applied. Invertible: the raw FPGA column is
     /// untouched, so subtracting this returns the uncorrected value.
     public let imuTimeOffsetNanoseconds: Int64
+    /// Identity of the recording device. Empty strings on a partial (live)
+    /// manifest, and on any manifest that omits them.
     public let deviceId: String
     public let factoryUuid: String
     public let cameraFirmwareVersion: String
@@ -238,10 +255,13 @@ public struct RecordingManifest: Decodable, Sendable, Equatable {
         timestampSemantics = try container.decodeIfPresent(String.self, forKey: .timestampSemantics)
         absoluteUVCLatencyCalibrated = try container.decodeIfPresent(Bool.self, forKey: .absoluteUvcLatencyCalibrated) ?? false
         imuTimeOffsetNanoseconds = try container.decodeIfPresent(Int64.self, forKey: .imuTimeOffsetNs) ?? 0
-        deviceId = try container.decode(String.self, forKey: .deviceId)
-        factoryUuid = try container.decode(String.self, forKey: .factoryUuid)
-        cameraFirmwareVersion = try container.decode(String.self, forKey: .cameraFirmwareVersion)
-        nanopiFirmwareVersion = try container.decode(String.self, forKey: .nanopiFirmwareVersion)
+        // Identity fields are informational: a manifest without them (a
+        // partial one serializes them empty; a future one may omit them)
+        // must still offload.
+        deviceId = try container.decodeIfPresent(String.self, forKey: .deviceId) ?? ""
+        factoryUuid = try container.decodeIfPresent(String.self, forKey: .factoryUuid) ?? ""
+        cameraFirmwareVersion = try container.decodeIfPresent(String.self, forKey: .cameraFirmwareVersion) ?? ""
+        nanopiFirmwareVersion = try container.decodeIfPresent(String.self, forKey: .nanopiFirmwareVersion) ?? ""
         videoBitrateMbps = try container.decodeIfPresent(Int.self, forKey: .videoBitrateMbps)
         captureProfile = try container.decodeIfPresent(Int.self, forKey: .captureProfile)
         artifactsRetired = try container.decodeIfPresent(Bool.self, forKey: .artifactsRetired) ?? false
@@ -406,10 +426,13 @@ public struct OffloadProgress: Sendable, Equatable {
         /// session. It has no ack of its own; the last segment ack reclaims it.
         case audio
         case segment(Int)
-        /// The segment lists an artifact set this SDK does not recognize, so
-        /// it was neither downloaded nor acked and stays on the device.
-        /// After stop the courier stops walking segments here (later acks
-        /// would be refused out of order); update the SDK and rerun.
+        /// The segment stays on the device unacked. After stop: it lists an
+        /// artifact set this SDK does not recognize, nothing of it was
+        /// downloaded, and the courier stops walking segments here (later
+        /// acks would be refused out of order) — update the SDK and rerun.
+        /// During a live drain: an unrecognized set, or a pair the device
+        /// refused to release (`pts_cache_missing`; its videos are on disk
+        /// already) — the drain continues and the pair offloads after stop.
         case skipped(Int)
         case log(String)
         case done

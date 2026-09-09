@@ -5,7 +5,7 @@ import Foundation
 /// token refresh is race-free against in-flight calls.
 actor DeviceConnection {
     nonisolated let baseURL: URL
-    private let session: URLSession
+    let session: URLSession
     private var token: String?
 
     init(baseURL: URL, token: String?, session: URLSession? = nil) {

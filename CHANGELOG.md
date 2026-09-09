@@ -34,9 +34,15 @@ SDK-visible; see the firmware changelog for the on-device story.
   offload before the first byte; after stop the courier stops walking
   segments there (later acks would be out of order) and `.done` carries
   `acked: false`. Exhaustive switches over `Phase` need the new case.
-- **`offload(_:to:)` refuses a session that is still recording** with
-  `.device(.recordingActive)` rather than persisting its partial manifest;
-  use `liveOffload(_:to:)` for that.
+- **`offload(_:to:)` refuses a session that is still recording** with the
+  new client-side `AbundanceError.sessionStillRecording(sessionID:)` rather
+  than persisting its partial manifest; use `liveOffload(_:to:)` for that.
+  Exhaustive switches over `AbundanceError` need the new case.
+- **`DeviceSnapshot.factoryUUID` and `Meta.factoryUuid` are removed**:
+  `GET /v1/status` never carried `factory_uuid`. It lives on
+  `GET /v1/capabilities` and is now `DeviceIdentity.factoryUUID` (nil until
+  the line provisions it); `PairedDeviceStore.record(from:)` reads it from
+  `identity()` instead of `status()`.
 
 ### Added
 
@@ -51,7 +57,12 @@ SDK-visible; see the firmware changelog for the on-device story.
   After stop those segments carry `ArtifactRef.delivered == true` on both
   video entries (`SegmentInfo.isDelivered`), `SegmentInfo.artifacts` omits
   them (their routes 404), and the courier acks them with
-  `ack(_:index:imu:frames:)`.
+  `ack(_:index:imu:frames:)`. A pair the device refuses to release
+  (`pts_cache_missing`) is reported as `.skipped` and the drain continues
+  (mid-session acks are order-free); it offloads after stop.
+  `offerableSegments` is parsed from the device's reason string, not
+  `segmentCount` (a 1.1.x rolling-manifest card lists a count with
+  "0 segments offerable").
 - **`UTCFit`** (`utc_fit`: `status` ok / failed / none — `.noAnchors` in
   Swift — plus an optional `reason`) on every ready listing entry
   (`RecordingSession.utcFit`) and every published manifest
@@ -64,8 +75,16 @@ SDK-visible; see the firmware changelog for the on-device story.
 - **`RecordingState.stopping`** — the device reports it itself; `stop()`
   returns with it and the recorder tears down in the background.
 - **`ErrorCode.recorderStopping`** (409, retryable, on `start()` while a
-  stop is in flight) and **`ErrorCode.ptsCacheMissing`** (409, on a live ack
-  the device cannot release yet; offload that segment after stop).
+  stop is in flight), **`ErrorCode.ptsCacheMissing`** (409, on a live ack
+  the device cannot release yet; offload that segment after stop), and
+  **`ErrorCode.badProof`** (403, in the device's status table; reserved).
+- `RecordingManifest` tolerates absent identity fields (`device_id`,
+  `factory_uuid`, `camera_firmware_version`, `nanopi_firmware_version`
+  decode as `""`), and `ack(_:segment:)` throws the "unrecognized segment"
+  decoding error instead of trapping if a kind's implied entries are
+  missing.
+- `RecordingState.error` is documented as 1.1.x-only: firmware 1.2 reports
+  a failed recorder unit as `.idle` with `error_code` `unit_failed`.
 - **Ack overloads:** `ack(_:index:left:right:imu:frames:)` (dual without an
   MCAP), `ack(_:index:left:right:)` (live), `ack(_:index:imu:frames:)`
   (delivered). `ack(_:segment:)` picks the right one from the manifest

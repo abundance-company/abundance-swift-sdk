@@ -415,6 +415,8 @@ final class DeviceStore {
             return "UTC time synchronization failed — check the connection and try again."
         case .cloud(let message):
             return message
+        case .sessionStillRecording:
+            return "This session is still recording — it can be offloaded once it stops."
         }
     }
 }

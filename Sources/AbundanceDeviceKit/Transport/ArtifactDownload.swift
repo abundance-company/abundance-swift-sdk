@@ -152,6 +152,9 @@ extension DeviceConnection {
         config.waitsForConnectivity = false
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 24 * 3600
+        // An injected session's URLProtocol stubs (tests) must see the
+        // downloads too; production sessions register none.
+        config.protocolClasses = session.configuration.protocolClasses
         return URLSession(configuration: config)
     }
 

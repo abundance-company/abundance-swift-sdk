@@ -13,7 +13,12 @@ public enum CameraState: String, Sendable, Equatable {
 /// Recorder lifecycle (`recording.state`). `.stopping` (firmware 1.2.0+) is
 /// the window between `stop()` returning and the recorder reaching `.idle`;
 /// a `start()` during it is refused with `.device(.recorderStopping)`.
-/// `.error` is wedged; the field recovery is a device reboot.
+///
+/// `.error` is firmware 1.1.x only, a wedged recorder whose field recovery
+/// was a reboot. Firmware 1.2 never emits it: a recorder unit that exited
+/// with an error reports `.idle` with `recording.error_code`
+/// `unit_failed` (`DeviceSnapshot.recordingErrorCode`), and the next
+/// `start()` clears it.
 public enum RecordingState: String, Sendable, Equatable {
     case idle, starting, recording, stopping, error, unknown
     public init(_ raw: String?) { self = RecordingState(rawValue: raw ?? "") ?? .unknown }

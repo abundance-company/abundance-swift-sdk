@@ -40,10 +40,10 @@ public final class PairedDeviceStore: @unchecked Sendable {
 
     /// Captures the paired device's identity from a live handle. Device id
     /// and firmware come straight off the handle; the factory UUID needs one
-    /// `status()` read (`metrics` capability) and stays nil when that call
-    /// fails or the firmware predates `factory_uuid`.
+    /// `identity()` read (`GET /v1/capabilities`, `metrics` capability) and
+    /// stays nil when that call fails or the device reports none.
     public func record(from device: AbundanceDevice) async {
-        let factoryUUID = (try? await device.status())?.factoryUUID
+        let factoryUUID = (try? await device.identity())?.factoryUUID
         record(PairedDeviceRecord(
             deviceID: device.deviceID,
             factoryUUID: factoryUUID,

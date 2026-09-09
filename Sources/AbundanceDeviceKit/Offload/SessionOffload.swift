@@ -190,38 +190,49 @@ public struct SessionOffload: Sendable {
     /// one whose frame-time cache the device lost returns
     /// `.device(.ptsCacheMissing)` — offload that segment after stop.
     public func ack(_ sessionID: String, segment: SegmentInfo) async throws {
+        // Each kind implies which entries are present (`SegmentInfo.kind`);
+        // the guards keep that implication from ever becoming a crash if the
+        // two drift apart.
         switch segment.kind {
         case .legacy?:
+            guard let video = segment.video, let imu = segment.imu, let frames = segment.frames else {
+                throw unrecognized(sessionID, segment)
+            }
             try await ack(
                 sessionID, index: segment.index,
-                video: segment.video!.sha256, imu: segment.imu!.sha256, frames: segment.frames!.sha256
+                video: video.sha256, imu: imu.sha256, frames: frames.sha256
             )
         case .dual? where segment.isDelivered:
-            try await ack(
-                sessionID, index: segment.index,
-                imu: segment.imu!.sha256, frames: segment.frames!.sha256
-            )
+            guard let imu = segment.imu, let frames = segment.frames else {
+                throw unrecognized(sessionID, segment)
+            }
+            try await ack(sessionID, index: segment.index, imu: imu.sha256, frames: frames.sha256)
         case .dual?:
+            guard let left = segment.videoLeft, let right = segment.videoRight,
+                  let imu = segment.imu, let frames = segment.frames else {
+                throw unrecognized(sessionID, segment)
+            }
             if let mcap = segment.mcap {
                 try await ack(
                     sessionID, index: segment.index,
-                    left: segment.videoLeft!.sha256, right: segment.videoRight!.sha256,
-                    mcap: mcap.sha256, imu: segment.imu!.sha256, frames: segment.frames!.sha256
+                    left: left.sha256, right: right.sha256,
+                    mcap: mcap.sha256, imu: imu.sha256, frames: frames.sha256
                 )
             } else {
                 try await ack(
                     sessionID, index: segment.index,
-                    left: segment.videoLeft!.sha256, right: segment.videoRight!.sha256,
-                    imu: segment.imu!.sha256, frames: segment.frames!.sha256
+                    left: left.sha256, right: right.sha256,
+                    imu: imu.sha256, frames: frames.sha256
                 )
             }
         case .live?:
-            try await ack(
-                sessionID, index: segment.index,
-                left: segment.videoLeft!.sha256, right: segment.videoRight!.sha256
-            )
+            guard let left = segment.videoLeft, let right = segment.videoRight else {
+                throw unrecognized(sessionID, segment)
+            }
+            try await ack(sessionID, index: segment.index, left: left.sha256, right: right.sha256)
         case .retired?:
-            try await ack(sessionID, index: segment.index, mcap: segment.mcap!.sha256)
+            guard let mcap = segment.mcap else { throw unrecognized(sessionID, segment) }
+            try await ack(sessionID, index: segment.index, mcap: mcap.sha256)
         case nil:
             throw unrecognized(sessionID, segment)
         }

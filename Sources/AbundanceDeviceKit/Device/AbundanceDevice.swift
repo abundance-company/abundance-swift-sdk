@@ -178,11 +178,7 @@ public actor AbundanceDevice {
     /// compatibility gate. Requires `metrics`.
     public func identity() async throws -> DeviceIdentity {
         let identity: WireIdentity = try await connection.get("/v1/capabilities")
-        return DeviceIdentity(
-            deviceID: identity.deviceId,
-            firmwareVersion: identity.firmwareVersion,
-            capabilities: Set(identity.capabilities.map(Capability.init))
-        )
+        return DeviceIdentity(identity)
     }
 
     /// Tail of the device's black-box event log (`GET /v1/device-log`),
@@ -200,10 +196,4 @@ public actor AbundanceDevice {
         }
         return url
     }
-}
-
-private struct WireIdentity: Decodable {
-    let deviceId: String
-    let firmwareVersion: String
-    let capabilities: [String]
 }

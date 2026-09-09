@@ -17,12 +17,12 @@ public struct DeviceSnapshot: Decodable, Sendable, Equatable {
     /// recording is refused until the device reboots.
     public var update: Update?
 
+    /// `meta` carries boot and clock state only; the factory-assigned
+    /// identity lives on `GET /v1/capabilities` (`DeviceIdentity.factoryUUID`).
     public struct Meta: Decodable, Sendable, Equatable {
         public var bootId: String?
         public var deviceUptimeS: Double?
         public var timeSynced: Bool?
-        /// Factory-assigned identity; omitted by firmware that predates it.
-        public var factoryUuid: String?
     }
 
     public struct Camera: Decodable, Sendable, Equatable {
@@ -111,9 +111,6 @@ public struct DeviceSnapshot: Decodable, Sendable, Equatable {
 }
 
 public extension DeviceSnapshot {
-    /// Factory-assigned identity from the static snapshot — the key the fleet
-    /// API's per-device lookups take. Nil on firmware that predates it.
-    var factoryUUID: String? { meta?.factoryUuid }
     var cameraState: CameraState { CameraState(camera?.state) }
     var recordingState: RecordingState { RecordingState(recording?.state) }
     var streamState: StreamState { StreamState(stream?.state) }
@@ -131,8 +128,39 @@ public extension DeviceSnapshot {
 /// what the token may reach.
 public struct DeviceIdentity: Sendable, Equatable {
     public let deviceID: String
+    /// Factory-assigned identity (`factory_uuid`, the static snapshot's
+    /// production-line identifier) — the key the fleet API's per-device
+    /// lookups take. Nil until the line sets it over the serial protocol
+    /// and on firmware that predates it; the device omits the key then.
+    public let factoryUUID: String?
     public let firmwareVersion: String
     public let capabilities: Set<Capability>
+
+    public init(deviceID: String, factoryUUID: String?, firmwareVersion: String, capabilities: Set<Capability>) {
+        self.deviceID = deviceID
+        self.factoryUUID = factoryUUID
+        self.firmwareVersion = firmwareVersion
+        self.capabilities = capabilities
+    }
+
+    init(_ wire: WireIdentity) {
+        self.init(
+            deviceID: wire.deviceId,
+            // An empty string never reaches the wire (omitempty), but read
+            // it the same as absent rather than keying a lookup on "".
+            factoryUUID: wire.factoryUuid.flatMap { $0.isEmpty ? nil : $0 },
+            firmwareVersion: wire.firmwareVersion,
+            capabilities: Set(wire.capabilities.map(Capability.init))
+        )
+    }
+}
+
+/// Wire shape of `GET /v1/capabilities` (`metrics.StaticSnapshot`).
+struct WireIdentity: Decodable {
+    let deviceId: String
+    let factoryUuid: String?
+    let firmwareVersion: String
+    let capabilities: [String]
 }
 
 extension JSONDecoder {
