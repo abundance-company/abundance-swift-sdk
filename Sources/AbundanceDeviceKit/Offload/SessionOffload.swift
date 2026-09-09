@@ -21,11 +21,14 @@ public struct SessionOffload: Sendable {
 
     // MARK: - Listing
 
-    /// Every published session on the card, newest first. The authoritative
-    /// backlog: drain it on every connect and reconnect. Sessions still
-    /// recording or converting are absent; a session still draining from
-    /// staging lists as `.incomplete` with `isDraining` true and flips to
-    /// `.ready` by itself.
+    /// Every session on the card, newest first. The authoritative backlog:
+    /// drain it on every connect and reconnect. A published session is
+    /// `.ready` whatever its `utcFit`; one still recording is `.incomplete`
+    /// with `isRecording` true (its sealed video pairs are offerable now, see
+    /// `liveOffload`) and becomes `.ready` by itself once it stops and
+    /// publishes; a stopped session still publishing is absent until then.
+    /// Every other incomplete session is waiting on the device (`retryable`
+    /// true) or can only be discarded.
     public func list() async throws -> [RecordingSession] {
         struct Response: Decodable { let recordings: [Wire] }
         struct Wire: Decodable {
@@ -34,8 +37,8 @@ public struct SessionOffload: Sendable {
             let totalBytes: Int64
             let state: String
             let reason: String?
-            let segmentsDrained: Int?
-            let drainedBytes: Int64?
+            let retryable: Bool?
+            let utcFit: UTCFit?
         }
         let response: Response = try await connection.get("/v1/recordings")
         return response.recordings.map {
@@ -45,8 +48,8 @@ public struct SessionOffload: Sendable {
                 totalBytes: $0.totalBytes,
                 state: SessionState($0.state),
                 reason: $0.reason,
-                segmentsDrained: $0.segmentsDrained,
-                drainedBytes: $0.drainedBytes
+                retryable: $0.retryable,
+                utcFit: $0.utcFit
             )
         }
     }

@@ -59,7 +59,7 @@ public struct DeviceError: Sendable, Equatable {
     }
 }
 
-/// Every error code the device emits (firmware 1.1.19). Future firmware may
+/// Every error code the device emits (firmware 1.2.0). Future firmware may
 /// add codes, so unrecognized ones decode as `.unknown` instead of failing.
 public enum ErrorCode: Sendable, Hashable {
     case unauthorized
@@ -74,6 +74,10 @@ public enum ErrorCode: Sendable, Hashable {
     case rebootRequired
     case segmentActive
     case recordingActive
+    /// 409 on `recording.start()` while a previous stop is still tearing the
+    /// recorder down (`recording.state` is `.stopping`); retryable once the
+    /// device is idle. Firmware 1.2.0+.
+    case recorderStopping
     case sdBusy
     case updateTransferInProgress
     case updateAlreadyAttempted
@@ -81,8 +85,9 @@ public enum ErrorCode: Sendable, Hashable {
     case lengthRequired
     case insufficientSpace
     case joinFailed
-    /// A deletion (segment ack, log ack, discard) while Station upload owns
-    /// the session lifecycle.
+    /// Firmware 1.1.x only: a deletion (segment ack, log ack, discard) while
+    /// Station upload owned the session lifecycle. Never emitted by 1.2.0+,
+    /// which has no Station upload.
     case stationEnabled
     /// `station.join` on firmware 1.1.11+: the device only hosts its own
     /// network. Not retryable.
@@ -96,6 +101,10 @@ public enum ErrorCode: Sendable, Hashable {
     case leftShaMismatch
     case rightShaMismatch
     case mcapShaMismatch
+    /// 409 on a mid-session (live) segment ack whose frame-time cache is
+    /// missing on the device: the video stays on the card and offloads after
+    /// stop like any other segment. Not retryable. Firmware 1.2.0+.
+    case ptsCacheMissing
     /// `user_metadata.json` over 1 MiB.
     case tooLarge
     case sdAbsent
@@ -117,6 +126,7 @@ public enum ErrorCode: Sendable, Hashable {
         case "reboot_required": self = .rebootRequired
         case "segment_active": self = .segmentActive
         case "recording_active": self = .recordingActive
+        case "recorder_stopping": self = .recorderStopping
         case "sd_busy": self = .sdBusy
         case "update_transfer_in_progress": self = .updateTransferInProgress
         case "update_already_attempted": self = .updateAlreadyAttempted
@@ -133,6 +143,7 @@ public enum ErrorCode: Sendable, Hashable {
         case "left_sha_mismatch": self = .leftShaMismatch
         case "right_sha_mismatch": self = .rightShaMismatch
         case "mcap_sha_mismatch": self = .mcapShaMismatch
+        case "pts_cache_missing": self = .ptsCacheMissing
         case "too_large": self = .tooLarge
         case "sd_absent": self = .sdAbsent
         case "camera_absent": self = .cameraAbsent
@@ -154,6 +165,7 @@ public enum ErrorCode: Sendable, Hashable {
         case .rebootRequired: "reboot_required"
         case .segmentActive: "segment_active"
         case .recordingActive: "recording_active"
+        case .recorderStopping: "recorder_stopping"
         case .sdBusy: "sd_busy"
         case .updateTransferInProgress: "update_transfer_in_progress"
         case .updateAlreadyAttempted: "update_already_attempted"
@@ -170,6 +182,7 @@ public enum ErrorCode: Sendable, Hashable {
         case .leftShaMismatch: "left_sha_mismatch"
         case .rightShaMismatch: "right_sha_mismatch"
         case .mcapShaMismatch: "mcap_sha_mismatch"
+        case .ptsCacheMissing: "pts_cache_missing"
         case .tooLarge: "too_large"
         case .sdAbsent: "sd_absent"
         case .cameraAbsent: "camera_absent"

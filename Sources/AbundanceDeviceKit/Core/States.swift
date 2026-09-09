@@ -10,10 +10,12 @@ public enum CameraState: String, Sendable, Equatable {
     public init(_ raw: String?) { self = CameraState(rawValue: raw ?? "") ?? .unknown }
 }
 
-/// Recorder lifecycle (`recording.state`). `.error` is wedged; the field
-/// recovery is a device reboot.
+/// Recorder lifecycle (`recording.state`). `.stopping` (firmware 1.2.0+) is
+/// the window between `stop()` returning and the recorder reaching `.idle`;
+/// a `start()` during it is refused with `.device(.recorderStopping)`.
+/// `.error` is wedged; the field recovery is a device reboot.
 public enum RecordingState: String, Sendable, Equatable {
-    case idle, starting, recording, error, unknown
+    case idle, starting, recording, stopping, error, unknown
     public init(_ raw: String?) { self = RecordingState(rawValue: raw ?? "") ?? .unknown }
 }
 
@@ -29,11 +31,11 @@ public enum RecordingErrorCode: String, Sendable, Equatable {
 }
 
 /// Why the storage watchdog parked the recorder (`recording.halt_reason`,
-/// firmware 1.1.18+).
+/// firmware 1.1.18+). Since 1.2.0 the card is the only recording volume, so
+/// `sdBudget` is the only value the device emits (`staging_low` is gone
+/// with the internal staging volume).
 public enum HaltReason: String, Sendable, Equatable {
-    /// The internal staging volume fell under its stop floor (1 GiB).
-    case stagingLow = "staging_low"
-    /// The card can no longer absorb the staged backlog plus its floor.
+    /// The card fell under the recorder's free-space floor.
     case sdBudget = "sd_budget"
     case unknown
     public init(_ raw: String?) { self = HaltReason(rawValue: raw ?? "") ?? .unknown }
@@ -59,9 +61,11 @@ public enum SessionState: String, Sendable, Equatable {
     public init(_ raw: String?) { self = SessionState(rawValue: raw ?? "") ?? .unknown }
 }
 
-/// `manifest.state` — `published` is the only value the endpoint serves.
+/// `manifest.state`. `published` is a stopped session's record. `recording`
+/// (firmware 1.2.0+) is the partial manifest of a session still being
+/// captured: only its sealed video pairs, offerable for live drain.
 public enum ManifestState: String, Sendable, Equatable {
-    case published, unknown
+    case published, recording, unknown
     public init(_ raw: String?) { self = ManifestState(rawValue: raw ?? "") ?? .unknown }
 }
 

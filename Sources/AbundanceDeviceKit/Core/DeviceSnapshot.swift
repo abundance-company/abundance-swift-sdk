@@ -32,12 +32,11 @@ public struct DeviceSnapshot: Decodable, Sendable, Equatable {
         public var uptimeS: Double?
     }
 
+    /// The card is the only recording volume (firmware 1.2.0 removed the
+    /// internal staging volume and its `staging` group).
     public struct Storage: Decodable, Sendable, Equatable {
         public var recordTarget: String?
         public var volumes: [Volume]?
-        /// The device's internal staging volume, where capture lands before
-        /// the remuxer drains finished MCAPs to the card (firmware 1.1.18+).
-        public var staging: Staging?
 
         public struct Volume: Decodable, Sendable, Equatable {
             public var mountpoint: String?
@@ -47,23 +46,6 @@ public struct DeviceSnapshot: Decodable, Sendable, Equatable {
             public var freeBytes: Int64?
             public var usedBytes: Int64?
             public var usedPct: Double?
-        }
-
-        public struct Staging: Decodable, Sendable, Equatable {
-            public var path: String?
-            public var totalBytes: Int64?
-            public var freeBytes: Int64?
-            public var usedPct: Double?
-            /// Every staged session, drained or not.
-            public var backlogBytes: Int64?
-            /// The subset with no published manifest: sessions that can never
-            /// drain on their own and that the staging janitor will delete
-            /// after its window (168 observed idle hours from 1.1.19).
-            public var strandedBytes: Int64?
-            /// Observed idle seconds banked by the oldest stranded session;
-            /// absent when nothing is stranded. Warn before it reaches the
-            /// janitor window: the device itself does not.
-            public var oldestStrandedS: Double?
         }
     }
 
@@ -86,8 +68,9 @@ public struct DeviceSnapshot: Decodable, Sendable, Equatable {
         public var gstRestarts: Int?
         public var lastError: String?
         /// Why the storage watchdog parked the recorder (firmware 1.1.18+):
-        /// `staging_low` or `sd_budget`. Present only while parked, together
-        /// with `error_code` `storage_parked`. Clears once space is freed.
+        /// `sd_budget` (1.1.x could also say `staging_low`). Present only
+        /// while parked, together with `error_code` `storage_parked`. Clears
+        /// once space is freed.
         public var haltReason: String?
 
         public struct CurrentSegment: Decodable, Sendable, Equatable {
@@ -119,7 +102,8 @@ public struct DeviceSnapshot: Decodable, Sendable, Equatable {
         public var port: Int?
     }
 
-    /// Station uplink status (firmware 1.1.0+); nil on earlier firmware.
+    /// Wi-Fi uplink status and the hosted SoftAP (firmware 1.1.0+); nil on
+    /// earlier firmware. The uplink stays `disconnected` on fielded firmware.
     public struct Network: Decodable, Sendable, Equatable {
         public var station: StationStatus?
         public var ap: AccessPoint?

@@ -36,11 +36,40 @@ public struct ArtifactRef: Codable, Sendable, Equatable {
     public let name: String
     public let sizeBytes: Int64
     public let sha256: String
+    /// The phone pulled and acked this video while the session was still
+    /// recording (firmware 1.2.0+): the bytes are no longer on the card,
+    /// `sha256` is the hash the ack recorded, and the artifact's route
+    /// answers 404. Only ever set on `videoLeft` / `videoRight`.
+    public let delivered: Bool
 
-    public init(name: String, sizeBytes: Int64, sha256: String) {
+    public init(name: String, sizeBytes: Int64, sha256: String, delivered: Bool = false) {
         self.name = name
         self.sizeBytes = sizeBytes
         self.sha256 = sha256
+        self.delivered = delivered
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name, sizeBytes, sha256, delivered
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decode(String.self, forKey: .name)
+        sizeBytes = try container.decode(Int64.self, forKey: .sizeBytes)
+        sha256 = try container.decode(String.self, forKey: .sha256)
+        // Omitted on the wire unless true.
+        delivered = try container.decodeIfPresent(Bool.self, forKey: .delivered) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(name, forKey: .name)
+        try container.encode(sizeBytes, forKey: .sizeBytes)
+        try container.encode(sha256, forKey: .sha256)
+        if delivered {
+            try container.encode(delivered, forKey: .delivered)
+        }
     }
 }
 

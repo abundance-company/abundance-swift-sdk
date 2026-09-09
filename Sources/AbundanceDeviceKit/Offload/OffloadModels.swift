@@ -1,8 +1,59 @@
 import Foundation
 
+/// How a published session's timestamps relate to UTC (`utc_fit`, firmware
+/// 1.2.0+). Read it before trusting the CSVs' public timestamp column; the
+/// session offloads the same way regardless. The fit runs once, at stop,
+/// over the whole session's phone anchors.
+public struct UTCFit: Codable, Sendable, Equatable {
+    public enum Status: String, Sendable, Equatable {
+        /// Timestamps are UTC and `utcAccuracyNanoseconds` bounds their error.
+        case ok
+        /// Phone anchors arrived but did not support a fit (`reason` says
+        /// why); timestamps are device-clock.
+        case failed
+        /// No phone anchors at all (recorded standalone from frame zero);
+        /// timestamps are device-clock. Wire value `none`.
+        case noAnchors = "none"
+        case unknown
+        public init(_ raw: String?) { self = Status(rawValue: raw ?? "") ?? .unknown }
+    }
+
+    public let status: Status
+    /// The publisher's explanation of a non-ok status; absent when ok.
+    public let reason: String?
+
+    public init(status: Status, reason: String? = nil) {
+        self.status = status
+        self.reason = reason
+    }
+
+    /// Timestamps are UTC. Anything else means device-clock timestamps
+    /// (`RecordingManifest.timestampSemantics`).
+    public var isUTC: Bool { status == .ok }
+
+    private enum CodingKeys: String, CodingKey {
+        case status, reason
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        status = Status(try container.decode(String.self, forKey: .status))
+        reason = try container.decodeIfPresent(String.self, forKey: .reason)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(status.rawValue, forKey: .status)
+        try container.encodeIfPresent(reason, forKey: .reason)
+    }
+}
+
 /// One session as listed by `GET /v1/recordings`.
 public struct RecordingSession: Sendable, Equatable, Identifiable {
     public let id: String
+    /// Segments offerable for offload: every published segment of a ready
+    /// session, the sealed video pairs of one still recording (see
+    /// `isRecording`), 0 otherwise.
     public let segmentCount: Int
     /// Artifact bytes for a ready session; the whole directory tree (what a
     /// discard reclaims) for an incomplete one.
@@ -10,12 +61,16 @@ public struct RecordingSession: Sendable, Equatable, Identifiable {
     public let state: SessionState
     /// Why the session is incomplete; absent when ready.
     public let reason: String?
-    /// Segments whose MCAP has already landed on the card while the session
-    /// still drains from the device's internal staging volume. Present only
-    /// mid-drain (firmware 1.1.1+); nil otherwise.
-    public let segmentsDrained: Int?
-    /// Bytes already on the card for a draining session. See `segmentsDrained`.
-    public let drainedBytes: Int64?
+    /// On an incomplete session (firmware 1.2.0+): whether waiting changes
+    /// anything — true while the device is still working on it (recording,
+    /// recovery or publication pending), false once publication failed for
+    /// good and only a discard reclaims the space. Nil on ready sessions and
+    /// on firmware that predates it.
+    public let retryable: Bool?
+    /// On a ready session (firmware 1.2.0+): whether its timestamps are UTC
+    /// or device-clock. Nil on incomplete sessions and on older firmware
+    /// (which never listed a device-clock session as ready).
+    public let utcFit: UTCFit?
 
     public init(
         id: String,
@@ -23,28 +78,36 @@ public struct RecordingSession: Sendable, Equatable, Identifiable {
         totalBytes: Int64,
         state: SessionState,
         reason: String? = nil,
-        segmentsDrained: Int? = nil,
-        drainedBytes: Int64? = nil
+        retryable: Bool? = nil,
+        utcFit: UTCFit? = nil
     ) {
         self.id = id
         self.segmentCount = segmentCount
         self.totalBytes = totalBytes
         self.state = state
         self.reason = reason
-        self.segmentsDrained = segmentsDrained
-        self.drainedBytes = drainedBytes
+        self.retryable = retryable
+        self.utcFit = utcFit
     }
 
-    /// The device is still moving this session onto the card; it flips to
-    /// `.ready` by itself. Every other incomplete session never will.
-    public var isDraining: Bool {
-        state == .incomplete && (reason?.contains("retry shortly") ?? false)
+    /// The session is still being recorded (firmware 1.2.0+). It lists as
+    /// `.incomplete`; `offerableSegments` sealed video pairs can be pulled
+    /// and acked now with `liveOffload`, the rest once it stops and
+    /// publishes, when it becomes `.ready` by itself.
+    public var isRecording: Bool {
+        state == .incomplete && (reason?.hasPrefix("recording in progress") ?? false)
     }
 
-    /// Recorded with no phone anchors (device-clock timestamps). The API never
-    /// offers it for offload; pull the card to retrieve it.
+    /// Sealed video pairs a still-recording session offers right now; 0 when
+    /// the session is not recording.
+    public var offerableSegments: Int {
+        isRecording ? segmentCount : 0
+    }
+
+    /// Published with device-clock timestamps (`utcFit` not ok). Offloads
+    /// like any other ready session; the CSVs' timestamp column is not UTC.
     public var isStandalone: Bool {
-        reason?.hasPrefix("standalone") ?? false
+        utcFit.map { !$0.isUTC } ?? false
     }
 }
 
@@ -63,11 +126,16 @@ public enum CaptureHealth: String, Sendable, Equatable {
 ///
 /// Two shapes ride the same document. Version 1 (firmware 1.0.x) lists a
 /// video/IMU/frames triple per segment. Version 2 (firmware 1.1.0+, capture
-/// profile 2) lists per-eye H.265 video, the segment MCAP, and the CSVs, plus
-/// one session-level PCM sidecar; once every MCAP is verified the device
-/// retires the sources and the manifest says `artifactsRetired`, after which
-/// each segment carries only its MCAP. Read `SegmentInfo.kind` rather than
-/// testing fields yourself.
+/// profile 2) lists per-eye H.265 video and the CSVs, plus one session-level
+/// PCM sidecar. Cards written by 1.1.x may add a segment MCAP beside the
+/// sources or, once the device retired them (`artifactsRetired`), carry only
+/// the MCAP; firmware 1.2.0 builds no MCAPs. Read `SegmentInfo.kind` rather
+/// than testing fields yourself.
+///
+/// While a session is still recording (firmware 1.2.0+) the same route
+/// answers 200 with a *partial* manifest: `state` `.recording`, only the
+/// sealed video pairs as segments (no IMU, frames, audio, or `utcFit`), and
+/// empty identity fields. See `isLive` and `SessionOffload.liveOffload`.
 public struct RecordingManifest: Decodable, Sendable, Equatable {
     public let version: Int
     public let state: ManifestState
@@ -77,8 +145,19 @@ public struct RecordingManifest: Decodable, Sendable, Equatable {
     public let recovered: Bool
     public let droppedSegmentIndices: [Int]
     /// Bounds the error on every timestamp in the session's IMU and frame
-    /// data, anchoring and clock-fit error sources both.
+    /// data, anchoring and clock-fit error sources both. 0 on a standalone
+    /// (device-clock) session, which makes no UTC claim.
     public let utcAccuracyNanoseconds: Int64
+    /// Whether the timestamps are UTC (firmware 1.2.0+; always present on a
+    /// published manifest, absent on a partial one and on older firmware,
+    /// whose published sessions were always UTC).
+    public let utcFit: UTCFit?
+    /// Published with device-clock timestamps; set together with
+    /// `timestampSemantics` (firmware 1.2.0+). Absent on UTC sessions.
+    public let standalone: Bool?
+    /// `device_monotonic_nanoseconds` on a standalone session; absent on UTC
+    /// sessions.
+    public let timestampSemantics: String?
     /// The sensor-delay offset has been applied to the IMU data; false means a
     /// known systematic bias is still uncorrected.
     public let absoluteUVCLatencyCalibrated: Bool
@@ -95,16 +174,28 @@ public struct RecordingManifest: Decodable, Sendable, Equatable {
     public let videoBitrateMbps: Int?
     /// `2` on every capture-profile-2 session; nil on version 1.
     public let captureProfile: Int?
-    /// The device verified every segment MCAP and deleted the source files.
-    /// Segments then carry only `mcap`, and the side-file routes answer 404.
+    /// A 1.1.x device verified every segment MCAP and deleted the source
+    /// files. Segments then carry only `mcap`, and the side-file routes
+    /// answer 404. Never set on a session recorded by firmware 1.2.0+.
     public let artifactsRetired: Bool
     /// The session-level PCM sidecar (S16LE, 48 kHz, stereo) of a non-retired
-    /// capture-profile-2 session. Nil on version 1 and after retirement (the
-    /// audio lives on inside each MCAP).
+    /// capture-profile-2 session. Nil on version 1, after retirement (the
+    /// audio lives on inside each MCAP), and on a partial manifest.
     public let audio: ArtifactRef?
     /// The device's capture verdict; `.unknown` when the manifest predates it.
     public let captureHealth: CaptureHealth
     public let segments: [SegmentInfo]
+
+    /// The session is still recording and this is its partial manifest:
+    /// only sealed video pairs (`SegmentKind.live`), nothing else yet.
+    public var isLive: Bool { state == .recording }
+
+    /// Published with device-clock timestamps (`standalone`, or `utcFit` not
+    /// ok). False on a partial manifest: the fit has not run yet.
+    public var isStandalone: Bool {
+        if let standalone { return standalone }
+        return utcFit.map { !$0.isUTC } ?? false
+    }
 
     private enum CodingKeys: String, CodingKey {
         // Post-snake-conversion key names (the decoder maps utc_accuracy_ns
@@ -115,6 +206,9 @@ public struct RecordingManifest: Decodable, Sendable, Equatable {
         case recovered
         case droppedSegmentIndices
         case utcAccuracyNs
+        case utcFit
+        case standalone
+        case timestampSemantics
         case absoluteUvcLatencyCalibrated
         case imuTimeOffsetNs
         case deviceId
@@ -137,7 +231,11 @@ public struct RecordingManifest: Decodable, Sendable, Equatable {
         recovered = try container.decodeIfPresent(Bool.self, forKey: .recovered) ?? false
         // Serialized as JSON null when no segment was dropped.
         droppedSegmentIndices = try container.decodeIfPresent([Int].self, forKey: .droppedSegmentIndices) ?? []
-        utcAccuracyNanoseconds = try container.decode(Int64.self, forKey: .utcAccuracyNs)
+        // 0 on standalone sessions; tolerate its absence as the same claim.
+        utcAccuracyNanoseconds = try container.decodeIfPresent(Int64.self, forKey: .utcAccuracyNs) ?? 0
+        utcFit = try container.decodeIfPresent(UTCFit.self, forKey: .utcFit)
+        standalone = try container.decodeIfPresent(Bool.self, forKey: .standalone)
+        timestampSemantics = try container.decodeIfPresent(String.self, forKey: .timestampSemantics)
         absoluteUVCLatencyCalibrated = try container.decodeIfPresent(Bool.self, forKey: .absoluteUvcLatencyCalibrated) ?? false
         imuTimeOffsetNanoseconds = try container.decodeIfPresent(Int64.self, forKey: .imuTimeOffsetNs) ?? 0
         deviceId = try container.decode(String.self, forKey: .deviceId)
@@ -160,12 +258,19 @@ public enum SegmentKind: Sendable, Equatable {
     /// Firmware 1.0.x: one panoramic H.264 `.ts` plus IMU and frames CSVs.
     /// Ack proof: video, IMU, and frames hashes.
     case legacy
-    /// Capture profile 2 before retirement: left and right H.265 `.ts`, the
-    /// segment MCAP, and the CSVs. Ack proof: all five hashes.
+    /// Capture profile 2, published: left and right H.265 `.ts` and the CSVs,
+    /// plus a segment MCAP on cards written by 1.1.x. Ack proof: left, right,
+    /// IMU, and frames hashes, and the MCAP hash when one is listed — unless
+    /// the video pair is `SegmentInfo.isDelivered` (acked mid-session), when
+    /// only the IMU and frames hashes are asked for.
     case dual
-    /// Capture profile 2 after retirement: the MCAP is the only artifact and
-    /// its hash is the whole ack proof.
+    /// Capture profile 2 after a 1.1.x retirement: the MCAP is the only
+    /// artifact and its hash is the whole ack proof.
     case retired
+    /// A sealed video pair of a session still recording (firmware 1.2.0+),
+    /// as listed on a partial manifest: left and right `.ts` and nothing
+    /// else. Ack proof: left and right hashes; the CSVs follow after stop.
+    case live
 }
 
 /// One eye of the stereo pair, as named on the wire.
@@ -185,14 +290,17 @@ public struct SegmentInfo: Decodable, Sendable, Equatable, Identifiable {
     public let index: Int
     /// Version 1 only: the panoramic `.ts`.
     public let video: ArtifactRef?
-    /// Capture profile 2, before retirement.
+    /// Capture profile 2, before retirement. `delivered` on both once the
+    /// pair was acked mid-session (firmware 1.2.0+): the entries stay for
+    /// their hashes, but there is nothing left to download.
     public let videoLeft: ArtifactRef?
     public let videoRight: ArtifactRef?
-    /// Capture profile 2: the self-contained dataset (per-eye video, IMU,
-    /// frame timing, audio, the session manifest and user metadata as
-    /// metadata records). The transport artifact; survives retirement.
+    /// Cards written by 1.1.x only: the self-contained dataset (per-eye
+    /// video, IMU, frame timing, audio, the session manifest and user
+    /// metadata as metadata records). Survives retirement. Never listed on
+    /// a session recorded by firmware 1.2.0+.
     public let mcap: ArtifactRef?
-    /// Absent after retirement.
+    /// Absent after retirement and on a partial (live) manifest.
     public let imu: ArtifactRef?
     public let frames: ArtifactRef?
 
@@ -217,13 +325,17 @@ public struct SegmentInfo: Decodable, Sendable, Equatable, Identifiable {
     }
 
     /// Nil when the manifest lists a combination this SDK does not know; the
-    /// courier refuses such a segment rather than guessing an ack proof.
+    /// courier skips such a segment rather than guessing an ack proof.
     public var kind: SegmentKind? {
-        if let mcap = mcap, video == nil, videoLeft == nil, videoRight == nil, imu == nil, frames == nil {
-            _ = mcap
+        if mcap != nil, video == nil, videoLeft == nil, videoRight == nil, imu == nil, frames == nil {
             return .retired
         }
-        if videoLeft != nil, videoRight != nil, mcap != nil, imu != nil, frames != nil, video == nil {
+        if videoLeft != nil, videoRight != nil, video == nil, mcap == nil, imu == nil, frames == nil {
+            return .live
+        }
+        // The MCAP is optional here: 1.1.x cards list one beside the sources,
+        // 1.2.0+ never does.
+        if videoLeft != nil, videoRight != nil, imu != nil, frames != nil, video == nil {
             return .dual
         }
         if video != nil, imu != nil, frames != nil, videoLeft == nil, videoRight == nil, mcap == nil {
@@ -232,20 +344,30 @@ public struct SegmentInfo: Decodable, Sendable, Equatable, Identifiable {
         return nil
     }
 
-    /// The artifacts this segment lists, in download order (video first,
-    /// CSVs last), each with its role.
+    /// The video pair was pulled and acked while the session recorded
+    /// (firmware 1.2.0+): both entries are `delivered`, nothing of the video
+    /// remains on the card, and the ack after stop covers the CSVs only.
+    /// The device acks the pair atomically, so one eye delivered without the
+    /// other never occurs on a valid manifest.
+    public var isDelivered: Bool {
+        videoLeft?.delivered == true && videoRight?.delivered == true
+    }
+
+    /// The artifacts still on the device for this segment, in download
+    /// order (video first, CSVs last), each with its role. Delivered video
+    /// entries are left out: their route answers 404.
     public var artifacts: [(role: ArtifactRole, artifact: ArtifactRef)] {
         var list: [(ArtifactRole, ArtifactRef)] = []
-        if let video { list.append((.video, video)) }
-        if let videoLeft { list.append((.videoLeft, videoLeft)) }
-        if let videoRight { list.append((.videoRight, videoRight)) }
-        if let mcap { list.append((.mcap, mcap)) }
-        if let imu { list.append((.imu, imu)) }
-        if let frames { list.append((.frames, frames)) }
+        if let video, !video.delivered { list.append((.video, video)) }
+        if let videoLeft, !videoLeft.delivered { list.append((.videoLeft, videoLeft)) }
+        if let videoRight, !videoRight.delivered { list.append((.videoRight, videoRight)) }
+        if let mcap, !mcap.delivered { list.append((.mcap, mcap)) }
+        if let imu, !imu.delivered { list.append((.imu, imu)) }
+        if let frames, !frames.delivered { list.append((.frames, frames)) }
         return list.map { (role: $0.0, artifact: $0.1) }
     }
 
-    /// Bytes across every listed artifact.
+    /// Bytes across every artifact still to download (`artifacts`).
     public var totalBytes: Int64 {
         artifacts.reduce(0) { $0 + $1.artifact.sizeBytes }
     }
