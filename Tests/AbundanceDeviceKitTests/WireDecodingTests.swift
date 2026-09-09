@@ -79,6 +79,20 @@ final class WireDecodingTests: XCTestCase {
         XCTAssertEqual(snapshot.publishing?.percent, 72.5)
     }
 
+    func testSnapshotStoppingState() throws {
+        // Firmware 1.2.0: stop returns at once and the recorder reports the
+        // teardown itself instead of the pre-stop "recording".
+        let json = """
+        { "meta": { "boot_id": "b", "device_uptime_s": 9001.2, "time_synced": true },
+          "recording": { "state": "stopping", "available": true, "segment_seconds": 120, "segments_on_disk": 5,
+                         "session_id": "s000042_k3x9qz", "uptime_s": 610.2 } }
+        """
+        let snapshot = try JSONDecoder.abundance.decode(DeviceSnapshot.self, from: Data(json.utf8))
+        XCTAssertEqual(snapshot.recordingState, .stopping)
+        XCTAssertEqual(RecordingState("stopping"), .stopping)
+        XCTAssertEqual(RecordingState.stopping.rawValue, "stopping")
+    }
+
     // MARK: - Error envelope
 
     func testErrorEnvelope() throws {
@@ -107,6 +121,39 @@ final class WireDecodingTests: XCTestCase {
         XCTAssertEqual(device.code, .shaMismatch)
         XCTAssertEqual(device.details["expected"], "aa")
         XCTAssertEqual(device.details["got"], "bb")
+    }
+
+    func testRecorderStoppingEnvelope() throws {
+        // POST /v1/recording/start while a previous stop is still tearing
+        // the recorder down (internal/httpapi/recording.go).
+        let json = """
+        { "error": { "code": "recorder_stopping",
+                     "message": "the recorder is stopping; retry once it is idle",
+                     "retryable": true } }
+        """
+        let error = DeviceConnection.error(status: 409, body: Data(json.utf8))
+        guard case .device(let device) = error else {
+            return XCTFail("expected .device, got \(error)")
+        }
+        XCTAssertEqual(device.code, .recorderStopping)
+        XCTAssertTrue(device.retryable)
+        XCTAssertFalse(device.code.isHashMismatch)
+    }
+
+    func testPTSCacheMissingEnvelope() throws {
+        // A mid-session ack the device cannot honor (internal/httpapi/offload.go).
+        let json = """
+        { "error": { "code": "pts_cache_missing",
+                     "message": "segment cannot be released mid-session: its frame-time cache is missing; offload it after stop",
+                     "retryable": false } }
+        """
+        let error = DeviceConnection.error(status: 409, body: Data(json.utf8))
+        guard case .device(let device) = error else {
+            return XCTFail("expected .device, got \(error)")
+        }
+        XCTAssertEqual(device.code, .ptsCacheMissing)
+        XCTAssertFalse(device.retryable)
+        XCTAssertFalse(device.code.isHashMismatch)
     }
 
     func testPlainTextErrorFallsBackToStatus() {
@@ -254,31 +301,139 @@ final class WireDecodingTests: XCTestCase {
         XCTAssertNil(odd.kind)
     }
 
+    // MARK: - Firmware 1.2 manifests
+
+    func testPartialManifestWhileRecording() throws {
+        // GET /v1/recordings/{id}/manifest on a still-recording session
+        // (tests/store/live_test.go): state "recording", the two sealed
+        // pairs as video-only segments, identity fields empty, no audio,
+        // CSVs, or utc_fit.
+        let json = """
+        {"version":2,"state":"recording","session_id":"s000010_livesa","device_id":"","factory_uuid":"","camera_firmware_version":"","nanopi_firmware_version":"","recovered":false,"dropped_segment_indices":[],"utc_accuracy_ns":0,"absolute_uvc_latency_calibrated":false,"imu_time_offset_ns":0,"capture_profile":2,"segments":[{"index":0,"video_left":{"name":"s000010_livesa_00000_left.ts","size_bytes":600,"sha256":"51ceb265c7d314ccb07f48a0d0fdd0d5f2a81d7178573866338177b9e4813d76"},"video_right":{"name":"s000010_livesa_00000_right.ts","size_bytes":700,"sha256":"036376b949970ede66ebabd5993787648a7f724c019e99c901864929975afe79"}},{"index":1,"video_left":{"name":"s000010_livesa_00001_left.ts","size_bytes":600,"sha256":"934d8eb4a995aae815113396ed6a4046e8bf84158639242afa82ecbad5a3ca0d"},"video_right":{"name":"s000010_livesa_00001_right.ts","size_bytes":700,"sha256":"fca8c78afa721f31aee8fbe7a26adc2d220d12c7935c4929e3110089a5529f2a"}}]}
+        """
+        let manifest = try JSONDecoder.abundance.decode(RecordingManifest.self, from: Data(json.utf8))
+        XCTAssertEqual(manifest.state, .recording)
+        XCTAssertTrue(manifest.isLive)
+        XCTAssertFalse(manifest.isStandalone)
+        XCTAssertEqual(manifest.sessionID, "s000010_livesa")
+        XCTAssertEqual(manifest.deviceId, "")
+        XCTAssertEqual(manifest.captureProfile, 2)
+        XCTAssertEqual(manifest.utcAccuracyNanoseconds, 0)
+        XCTAssertNil(manifest.utcFit)
+        XCTAssertNil(manifest.standalone)
+        XCTAssertNil(manifest.audio)
+        XCTAssertEqual(manifest.captureHealth, .unknown)
+        XCTAssertEqual(manifest.segments.map(\.kind), [.live, .live])
+        let segment = manifest.segments[1]
+        XCTAssertNil(segment.imu)
+        XCTAssertNil(segment.frames)
+        XCTAssertNil(segment.mcap)
+        XCTAssertFalse(segment.isDelivered)
+        XCTAssertEqual(segment.videoLeft?.delivered, false)
+        XCTAssertEqual(segment.artifacts.map(\.role), [.videoLeft, .videoRight])
+        XCTAssertEqual(segment.totalBytes, 1_300)
+    }
+
+    func testPublishedManifestWithDeliveredSegment() throws {
+        // After stop, a pair acked mid-session keeps its entries flagged
+        // delivered with the acked hashes (tests/store/live_test.go,
+        // writeDeliveredDualSession); segment 1 is a normal 1.2 group with
+        // no MCAP. utc_fit is always present on a published manifest.
+        let json = """
+        {"version":2,"state":"published","session_id":"s000001_abcdef","device_id":"device-test","factory_uuid":"LOT7.STATION-042","camera_firmware_version":"camera-test","nanopi_firmware_version":"1.2.0","recovered":false,"dropped_segment_indices":[],"utc_accuracy_ns":4600000,"absolute_uvc_latency_calibrated":true,"imu_time_offset_ns":-5400000,"utc_fit":{"status":"ok"},"capture_profile":2,"audio":{"name":"s000001_abcdef_audio.pcm","size_bytes":400,"sha256":"4164d7eb03b778c5fb093c129a1dcfb9dd1205974bed2514dbabe1c784e2bcad"},"segments":[{"index":0,"video_left":{"name":"s000001_abcdef_00000_left.ts","size_bytes":600,"sha256":"51ceb265c7d314ccb07f48a0d0fdd0d5f2a81d7178573866338177b9e4813d76","delivered":true},"video_right":{"name":"s000001_abcdef_00000_right.ts","size_bytes":700,"sha256":"036376b949970ede66ebabd5993787648a7f724c019e99c901864929975afe79","delivered":true},"imu":{"name":"s000001_abcdef_00000.csv","size_bytes":8,"sha256":"ee9b78e607c5fddf87455952173c622a464332df8262266b50756ffb50a741fb"},"frames":{"name":"s000001_abcdef_00000_frames.csv","size_bytes":11,"sha256":"aa9d6a51103fe6abbf3269eed0eb66e4ce6c368674566327560645f291b62161"}},{"index":1,"video_left":{"name":"s000001_abcdef_00001_left.ts","size_bytes":600,"sha256":"934d8eb4a995aae815113396ed6a4046e8bf84158639242afa82ecbad5a3ca0d"},"video_right":{"name":"s000001_abcdef_00001_right.ts","size_bytes":700,"sha256":"fca8c78afa721f31aee8fbe7a26adc2d220d12c7935c4929e3110089a5529f2a"},"imu":{"name":"s000001_abcdef_00001.csv","size_bytes":7,"sha256":"f07b04c1794641d03883ae7181883ecf2f069ad04bb8266d7343606b830d6717"},"frames":{"name":"s000001_abcdef_00001_frames.csv","size_bytes":10,"sha256":"c01ac5a4704be7bca242e7c9f23b3b46c4ebd26d6c6744dbf8c472ac895b30df"}}]}
+        """
+        let manifest = try JSONDecoder.abundance.decode(RecordingManifest.self, from: Data(json.utf8))
+        XCTAssertEqual(manifest.state, .published)
+        XCTAssertFalse(manifest.isLive)
+        XCTAssertEqual(manifest.utcFit, UTCFit(status: .ok))
+        XCTAssertEqual(manifest.utcFit?.isUTC, true)
+        XCTAssertFalse(manifest.isStandalone)
+        XCTAssertNil(manifest.standalone)
+        XCTAssertNil(manifest.timestampSemantics)
+        XCTAssertEqual(manifest.utcAccuracyNanoseconds, 4_600_000)
+        XCTAssertEqual(manifest.nanopiFirmwareVersion, "1.2.0")
+        XCTAssertEqual(manifest.audio?.sizeBytes, 400)
+
+        let delivered = manifest.segments[0]
+        XCTAssertEqual(delivered.kind, .dual)
+        XCTAssertTrue(delivered.isDelivered)
+        XCTAssertEqual(delivered.videoLeft?.delivered, true)
+        XCTAssertEqual(delivered.videoLeft?.sha256, "51ceb265c7d314ccb07f48a0d0fdd0d5f2a81d7178573866338177b9e4813d76")
+        // Nothing of the video is left to fetch; only the CSVs are.
+        XCTAssertEqual(delivered.artifacts.map(\.role), [.imu, .frames])
+        XCTAssertEqual(delivered.totalBytes, 8 + 11)
+
+        let plain = manifest.segments[1]
+        XCTAssertEqual(plain.kind, .dual)
+        XCTAssertFalse(plain.isDelivered)
+        XCTAssertNil(plain.mcap)
+        XCTAssertEqual(plain.artifacts.map(\.role), [.videoLeft, .videoRight, .imu, .frames])
+        XCTAssertEqual(plain.totalBytes, 600 + 700 + 7 + 10)
+    }
+
+    func testStandaloneManifestDecodesUTCFitNone() throws {
+        // A device-clock session (tests/store/index_test.go,
+        // seedStandaloneSession): both standalone fields, utc_accuracy_ns 0,
+        // and the store-derived utc_fit for a manifest that predates the key.
+        let json = """
+        {"version":1,"state":"published","session_id":"s000002_bcdefa","device_id":"device-test","factory_uuid":"LOT7.STATION-042","camera_firmware_version":"camera-test","nanopi_firmware_version":"1.0.15","recovered":false,"dropped_segment_indices":[],"utc_accuracy_ns":0,"absolute_uvc_latency_calibrated":false,"imu_time_offset_ns":-5400000,"standalone":true,"timestamp_semantics":"device_monotonic_nanoseconds","utc_fit":{"status":"none","reason":"recorded without phone time anchors"},"segments":[{"index":0,"video":{"name":"s000002_bcdefa_00000.ts","size_bytes":23,"sha256":"21848b5bbf21191d70d4e8978191167b2c17fe7b86c2a891327d9de50bd88a26"},"imu":{"name":"s000002_bcdefa_00000.csv","size_bytes":3,"sha256":"d7c6d2a2b81e3cca189128dc349302595b37a633d56b15a1b0b6360cfc905ba8"},"frames":{"name":"s000002_bcdefa_00000_frames.csv","size_bytes":6,"sha256":"594cfd2607d4f09e1ce6241203e418cacfed545063792bc5eab7afaadbf0c4e0"}}]}
+        """
+        let manifest = try JSONDecoder.abundance.decode(RecordingManifest.self, from: Data(json.utf8))
+        XCTAssertEqual(manifest.utcAccuracyNanoseconds, 0)
+        XCTAssertEqual(manifest.standalone, true)
+        XCTAssertEqual(manifest.timestampSemantics, "device_monotonic_nanoseconds")
+        XCTAssertEqual(manifest.utcFit, UTCFit(status: .noAnchors, reason: "recorded without phone time anchors"))
+        XCTAssertEqual(manifest.utcFit?.status.rawValue, "none")
+        XCTAssertEqual(manifest.utcFit?.isUTC, false)
+        XCTAssertTrue(manifest.isStandalone)
+        // The session offloads like any other: a legacy triple.
+        XCTAssertEqual(manifest.segments.map(\.kind), [.legacy])
+
+        // An absent utc_accuracy_ns reads as the same "no claim".
+        let sparse = """
+        { "version": 1, "state": "published", "session_id": "s000002_bcdefa",
+          "device_id": "d", "factory_uuid": "f", "camera_firmware_version": "c", "nanopi_firmware_version": "1.2.0",
+          "recovered": false, "dropped_segment_indices": [], "absolute_uvc_latency_calibrated": false,
+          "imu_time_offset_ns": 0, "standalone": true, "timestamp_semantics": "device_monotonic_nanoseconds",
+          "utc_fit": { "status": "failed", "reason": "too few anchors after filtering" }, "segments": [] }
+        """
+        let decoded = try JSONDecoder.abundance.decode(RecordingManifest.self, from: Data(sparse.utf8))
+        XCTAssertEqual(decoded.utcAccuracyNanoseconds, 0)
+        XCTAssertEqual(decoded.utcFit?.status, .failed)
+        XCTAssertTrue(decoded.isStandalone)
+    }
+
+    func testUTCFitUnknownStatusDoesNotFailDecode() throws {
+        let fit = try JSONDecoder.abundance.decode(UTCFit.self, from: Data(#"{"status":"partial","reason":"x"}"#.utf8))
+        XCTAssertEqual(fit.status, .unknown)
+        XCTAssertEqual(fit.reason, "x")
+        XCTAssertFalse(fit.isUTC)
+    }
+
     // MARK: - 1.1.x snapshot additions
 
-    func testSnapshotRebootRequiredAndStaging() throws {
+    func testSnapshotRebootRequiredAndStorageParked() throws {
         let json = """
         {
           "meta": { "boot_id": "b", "device_uptime_s": 120.5, "time_synced": true },
           "storage": {
             "record_target": "/mnt/sdcard/recordings",
-            "volumes": [ { "mountpoint": "/mnt/sdcard", "mounted": true, "total_bytes": 1, "free_bytes": 1, "used_bytes": 0, "used_pct": 0 } ],
-            "staging": { "path": "/var/lib/abundance/recordings", "total_bytes": 55000000000, "free_bytes": 9000000000,
-                         "used_pct": 83.6, "backlog_bytes": 44000000000, "stranded_bytes": 44000000000, "oldest_stranded_s": 432000 }
+            "volumes": [ { "mountpoint": "/mnt/sdcard", "mounted": true, "total_bytes": 1, "free_bytes": 1, "used_bytes": 0, "used_pct": 0 } ]
           },
           "recording": { "state": "idle", "available": false, "segment_seconds": 120, "segments_on_disk": 0,
                          "error_code": "storage_parked", "error_msg": "recording parked until storage frees up: sd_budget",
                          "halt_reason": "sd_budget" },
-          "update": { "reboot_required": true, "previous_version": "1.1.18", "installed_version": "1.1.19" }
+          "update": { "reboot_required": true, "previous_version": "1.1.25", "installed_version": "1.2.0" }
         }
         """
         let snapshot = try JSONDecoder.abundance.decode(DeviceSnapshot.self, from: Data(json.utf8))
         XCTAssertTrue(snapshot.rebootRequired)
-        XCTAssertEqual(snapshot.update?.installedVersion, "1.1.19")
-        XCTAssertEqual(snapshot.storage?.staging?.strandedBytes, 44_000_000_000)
-        XCTAssertEqual(snapshot.storage?.staging?.oldestStrandedS, 432_000)
+        XCTAssertEqual(snapshot.update?.installedVersion, "1.2.0")
+        XCTAssertEqual(snapshot.storage?.volumes?.count, 1)
         XCTAssertEqual(snapshot.recordingErrorCode, .storageParked)
         XCTAssertEqual(snapshot.haltReason, .sdBudget)
+        // 1.1.x's staging_low is no longer a known reason.
+        XCTAssertEqual(HaltReason("staging_low"), .unknown)
 
         let plain = try JSONDecoder.abundance.decode(
             DeviceSnapshot.self,
@@ -295,6 +450,7 @@ final class WireDecodingTests: XCTestCase {
             ("dual_stream", .dualStream), ("left_sha_mismatch", .leftShaMismatch),
             ("right_sha_mismatch", .rightShaMismatch), ("mcap_sha_mismatch", .mcapShaMismatch),
             ("too_large", .tooLarge),
+            ("recorder_stopping", .recorderStopping), ("pts_cache_missing", .ptsCacheMissing),
         ]
         for (raw, code) in pairs {
             XCTAssertEqual(ErrorCode(raw), code)
@@ -302,6 +458,7 @@ final class WireDecodingTests: XCTestCase {
         }
         XCTAssertTrue(ErrorCode.mcapShaMismatch.isHashMismatch)
         XCTAssertFalse(ErrorCode.rebootRequired.isHashMismatch)
+        XCTAssertFalse(ErrorCode.ptsCacheMissing.isHashMismatch)
     }
 
     func testSegmentReadyNudgeOnV2Segment() throws {
@@ -381,31 +538,94 @@ final class WireDecodingTests: XCTestCase {
         XCTAssertEqual(response.recordings[1].reason, "session has no publishable segments")
     }
 
-    func testRecordingsListDrainingAndStandalone() async throws {
+    func testRecordingsListLiveStandaloneAndFailedShapes() async throws {
+        // Firmware 1.2 (tests/store/live_test.go, index_test.go): a session
+        // still recording lists incomplete with its offerable pair count; a
+        // device-clock session is ready with a failed utc_fit; a UTC one is
+        // ready with utc_fit ok; a quarantined one is incomplete and not
+        // retryable.
+        StationURLProtocol.handler = { _ in
+            (200, Data("""
+            { "recordings": [
+                { "id": "s000010_livesa", "segment_count": 2, "total_bytes": 3966, "state": "incomplete",
+                  "reason": "recording in progress; 2 segments offerable", "retryable": true },
+                { "id": "s000001_abcdef", "segment_count": 1, "total_bytes": 32, "state": "ready",
+                  "utc_fit": { "status": "failed", "reason": "too few anchors after filtering" } },
+                { "id": "s000097_yyyyyy", "segment_count": 2, "total_bytes": 340000000, "state": "ready",
+                  "utc_fit": { "status": "ok" } },
+                { "id": "s000098_zzzzzz", "segment_count": 0, "total_bytes": 5, "state": "incomplete",
+                  "reason": "publication failed: see publish-failed.json", "retryable": false } ] }
+            """.utf8))
+        }
+        let sessions = try await SessionOffload(connection: testConnection()).list()
+
+        let live = sessions[0]
+        XCTAssertEqual(live.state, .incomplete)
+        XCTAssertTrue(live.isRecording)
+        XCTAssertEqual(live.offerableSegments, 2)
+        XCTAssertEqual(live.retryable, true)
+        XCTAssertNil(live.utcFit)
+        XCTAssertFalse(live.isStandalone)
+
+        let standalone = sessions[1]
+        XCTAssertEqual(standalone.state, .ready)
+        XCTAssertFalse(standalone.isRecording)
+        XCTAssertEqual(standalone.offerableSegments, 0)
+        XCTAssertEqual(standalone.utcFit, UTCFit(status: .failed, reason: "too few anchors after filtering"))
+        XCTAssertTrue(standalone.isStandalone)
+        XCTAssertNil(standalone.retryable)
+
+        let utc = sessions[2]
+        XCTAssertEqual(utc.utcFit, UTCFit(status: .ok))
+        XCTAssertFalse(utc.isStandalone)
+
+        let failed = sessions[3]
+        XCTAssertEqual(failed.state, .incomplete)
+        XCTAssertEqual(failed.retryable, false)
+        XCTAssertFalse(failed.isRecording)
+        XCTAssertFalse(failed.isStandalone)
+    }
+
+    func testRecordingsListOlderFirmwareShapesStillDecode() async throws {
+        // A 1.1.x card with a rolling manifest, and a 1.1.x-era entry with
+        // neither utc_fit nor retryable.
         StationURLProtocol.handler = { _ in
             (200, Data("""
             { "recordings": [
                 { "id": "s000099_47p78o", "segment_count": 3, "total_bytes": 700000000, "state": "incomplete",
-                  "reason": "dataset (mcap) files not built yet; retry shortly", "segments_drained": 1, "drained_bytes": 172000000 },
-                { "id": "s000098_zzzzzz", "segment_count": 0, "total_bytes": 5, "state": "incomplete",
-                  "reason": "standalone device-clock session; not offloadable \u{2014} retrieve via SD card" },
+                  "reason": "session is still recording; retry shortly" },
                 { "id": "s000097_yyyyyy", "segment_count": 2, "total_bytes": 340000000, "state": "ready" } ] }
             """.utf8))
         }
         let sessions = try await SessionOffload(connection: testConnection()).list()
-        XCTAssertTrue(sessions[0].isDraining)
-        XCTAssertEqual(sessions[0].segmentsDrained, 1)
-        XCTAssertEqual(sessions[0].drainedBytes, 172_000_000)
-        XCTAssertTrue(sessions[1].isStandalone)
-        XCTAssertFalse(sessions[1].isDraining)
-        XCTAssertEqual(sessions[2].state, .ready)
-        XCTAssertNil(sessions[2].segmentsDrained)
+        XCTAssertFalse(sessions[0].isRecording)
+        XCTAssertNil(sessions[0].retryable)
+        XCTAssertEqual(sessions[1].state, .ready)
+        XCTAssertNil(sessions[1].utcFit)
+        XCTAssertFalse(sessions[1].isStandalone)
     }
 
     func testLogsListingNullDecodesEmpty() async throws {
         StationURLProtocol.handler = { _ in (200, Data(#"{"id":"s000099_47p78o","logs":null}"#.utf8)) }
         let logs = try await SessionOffload(connection: testConnection()).logs("s000099_47p78o")
         XCTAssertEqual(logs, [])
+    }
+
+    func testLogsListingIncludesTimeAnchorSnapshots() async throws {
+        // internal/store/logs.go: the anchor snapshots ride beside
+        // clock-model.json with the same {name, size_bytes, sha256} shape.
+        StationURLProtocol.handler = { _ in
+            (200, Data("""
+            {"id":"s000001_abcdef","logs":[{"name":"clock-model.json","size_bytes":812,"sha256":"c1"},{"name":"start-time-anchors.json","size_bytes":240,"sha256":"a1"},{"name":"live-time-anchors.json","size_bytes":4120,"sha256":"a2"},{"name":"end-time-anchors.json","size_bytes":260,"sha256":"a3"}]}
+            """.utf8))
+        }
+        let logs = try await SessionOffload(connection: testConnection()).logs("s000001_abcdef")
+        XCTAssertEqual(
+            logs.map(\.name),
+            ["clock-model.json", "start-time-anchors.json", "live-time-anchors.json", "end-time-anchors.json"]
+        )
+        XCTAssertEqual(logs[2].sizeBytes, 4_120)
+        XCTAssertEqual(logs[3].sha256, "a3")
     }
 
     // MARK: - Ack proofs on the wire
@@ -427,6 +647,25 @@ final class WireDecodingTests: XCTestCase {
              "/v1/recordings/s000042_k3x9qz/segments/1?left_sha256=l1&right_sha256=r1&mcap_sha256=m0&csv_sha256=i1&frames_sha256=f1"),
             (SegmentInfo(index: 2, mcap: mcap),
              "/v1/recordings/s000042_k3x9qz/segments/2?mcap_sha256=m0"),
+            // Firmware 1.2: a dual segment without an MCAP — four hashes.
+            (SegmentInfo(index: 3,
+                         videoLeft: ArtifactRef(name: "l.ts", sizeBytes: 1, sha256: "l3"),
+                         videoRight: ArtifactRef(name: "r.ts", sizeBytes: 1, sha256: "r3"),
+                         imu: ArtifactRef(name: "i.csv", sizeBytes: 1, sha256: "i3"),
+                         frames: ArtifactRef(name: "f.csv", sizeBytes: 1, sha256: "f3")),
+             "/v1/recordings/s000042_k3x9qz/segments/3?left_sha256=l3&right_sha256=r3&csv_sha256=i3&frames_sha256=f3"),
+            // Live pair on a partial manifest — both video hashes only.
+            (SegmentInfo(index: 4,
+                         videoLeft: ArtifactRef(name: "l.ts", sizeBytes: 1, sha256: "l4"),
+                         videoRight: ArtifactRef(name: "r.ts", sizeBytes: 1, sha256: "r4")),
+             "/v1/recordings/s000042_k3x9qz/segments/4?left_sha256=l4&right_sha256=r4"),
+            // Delivered pair after stop — the CSV hashes only.
+            (SegmentInfo(index: 5,
+                         videoLeft: ArtifactRef(name: "l.ts", sizeBytes: 1, sha256: "l5", delivered: true),
+                         videoRight: ArtifactRef(name: "r.ts", sizeBytes: 1, sha256: "r5", delivered: true),
+                         imu: ArtifactRef(name: "i.csv", sizeBytes: 1, sha256: "i5"),
+                         frames: ArtifactRef(name: "f.csv", sizeBytes: 1, sha256: "f5")),
+             "/v1/recordings/s000042_k3x9qz/segments/5?csv_sha256=i5&frames_sha256=f5"),
         ]
         for (segment, expectedPath) in cases {
             StationURLProtocol.handler = { request in

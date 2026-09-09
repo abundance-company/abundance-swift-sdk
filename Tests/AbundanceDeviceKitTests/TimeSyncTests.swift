@@ -92,6 +92,30 @@ final class TimeSyncTests: XCTestCase {
         XCTAssertEqual(harness.requests[1].uncertaintyNs, 4_000_000)
     }
 
+    func testLaterSamplesReportThePreviousRoundTrip() async throws {
+        let harness = Harness()
+        let sync = makeSync(harness: harness, roundTripNanoseconds: 8_000_000)
+        _ = try await sync.sync(samples: 3)
+
+        // Firmware 1.2 corrects the anchor it just stored from the round
+        // trip the NEXT request reports; the first sample has none.
+        XCTAssertNil(harness.requests[0].previousRoundTripNs)
+        XCTAssertEqual(harness.requests[1].previousRoundTripNs, 8_000_000)
+        XCTAssertEqual(harness.requests[2].previousRoundTripNs, 8_000_000)
+    }
+
+    func testAnchorRequestWireOmitsPreviousRoundTripUntilMeasured() throws {
+        let first = try JSONEncoder.abundance.encode(AnchorRequest(unixNs: 1, uncertaintyNs: 2))
+        let firstObject = try XCTUnwrap(JSONSerialization.jsonObject(with: first) as? [String: Any])
+        XCTAssertEqual(Set(firstObject.keys), ["unix_ns", "uncertainty_ns"])
+
+        let later = try JSONEncoder.abundance.encode(
+            AnchorRequest(unixNs: 1, uncertaintyNs: 2, previousRoundTripNs: 300_000_000)
+        )
+        let laterObject = try XCTUnwrap(JSONSerialization.jsonObject(with: later) as? [String: Any])
+        XCTAssertEqual(laterObject["previous_round_trip_ns"] as? Int, 300_000_000)
+    }
+
     func testRejectedAnchorThrows() async {
         let sync = TimeSync(
             exchange: { request in
