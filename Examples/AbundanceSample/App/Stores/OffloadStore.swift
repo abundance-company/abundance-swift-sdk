@@ -131,6 +131,7 @@ final class OffloadStore {
         guard let offload else { return false }
         phases[session.id] = .preparing
         var ackedSegments = 0
+        var skippedSegment: Int?
         do {
             for try await progress in offload.offload(session.id, to: directory) {
                 guard !Task.isCancelled else {
@@ -152,9 +153,18 @@ final class OffloadStore {
                         onSaved?()
                     }
                     phases[session.id] = .downloading(done: ackedSegments, total: session.segmentCount)
+                case .skipped(let index):
+                    // Left on the camera: this build cannot ack it, and the
+                    // courier stops walking segments there. The logs still
+                    // come down; the row then reports why it is not done.
+                    skippedSegment = index
                 case .log, .done:
                     break
                 }
+            }
+            if let skippedSegment {
+                phases[session.id] = .failed("Segment \(skippedSegment) uses files this app doesn't recognize — update the app to finish.")
+                return false
             }
             phases[session.id] = .finished
             return true

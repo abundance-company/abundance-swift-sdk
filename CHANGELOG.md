@@ -1,0 +1,94 @@
+# Changelog
+
+## 1.2.0 (unreleased)
+
+Tracks device firmware 1.2.x. Cards written by 1.0.x and 1.1.x firmware are
+still readable; new recordings follow the 1.2 shape. Everything below is
+SDK-visible; see the firmware changelog for the on-device story.
+
+### Breaking
+
+- **Station upload is gone.** `StationControl.uploadStatus()`,
+  `setUploadTarget(_:)`, `setUploadEnabled(_:)`, and the `UploadTarget`,
+  `UploadTargetStatus`, and `UploadStatus` models are removed, as are the
+  `AbundanceBroker` contract types and the `reference-broker/` Go
+  implementation. Firmware 1.2 has no `PUT/GET /v1/upload` (404) and never
+  answers `409 station_enabled`. `ErrorCode.stationEnabled` stays so 1.1.x
+  envelopes still decode. The Wi-Fi calls (`scanNetworks`, `join`,
+  `savedNetworksAndUplink`, `forget`) remain; `join` stays refused with
+  `.device(.stationDisabled)` since 1.1.11.
+- **`RecordingSession`** loses `segmentsDrained`, `drainedBytes`, and
+  `isDraining` (the eMMC staging drain no longer exists). `isStandalone` is
+  now derived from `utcFit` instead of a reason string; the old
+  "standalone device-clock session; not offloadable" reason is gone because
+  **standalone sessions now list as `.ready` and offload like any other**.
+- **`DeviceSnapshot.Storage.staging`** and its `Staging` struct are removed,
+  and `HaltReason.stagingLow` is gone: `recording.halt_reason` is only ever
+  `sd_budget`.
+- **`SegmentKind.dual` no longer requires an MCAP.** A 1.2 segment is
+  `video_left` + `video_right` + `imu` + `frames`; a 1.1.x card may still
+  list an `mcap` beside them (kept, and still required in that ack) or a
+  retired MCAP-only segment (`.retired`, kept).
+- **`OffloadProgress.Phase` gains `.skipped(Int)`.** An unrecognized
+  segment is reported and left on the device instead of failing the whole
+  offload before the first byte; after stop the courier stops walking
+  segments there (later acks would be out of order) and `.done` carries
+  `acked: false`. Exhaustive switches over `Phase` need the new case.
+- **`offload(_:to:)` refuses a session that is still recording** with
+  `.device(.recordingActive)` rather than persisting its partial manifest;
+  use `liveOffload(_:to:)` for that.
+
+### Added
+
+- **Live offload (firmware 1.2.0+).** A session still recording lists as
+  `.incomplete` with `RecordingSession.isRecording` true and
+  `offerableSegments` sealed video pairs. `manifest(_:)` returns its partial
+  manifest (`RecordingManifest.isLive`, `state == .recording`, segments of
+  `SegmentKind.live` carrying only `videoLeft`/`videoRight`; identity
+  fields empty; 404 while nothing is sealed). `liveManifest(_:)` wraps that
+  (nil when there is nothing to drain), and `liveOffload(_:to:)` downloads
+  each pair, verifies it, and acks it with `ack(_:index:left:right:)`.
+  After stop those segments carry `ArtifactRef.delivered == true` on both
+  video entries (`SegmentInfo.isDelivered`), `SegmentInfo.artifacts` omits
+  them (their routes 404), and the courier acks them with
+  `ack(_:index:imu:frames:)`.
+- **`UTCFit`** (`utc_fit`: `status` ok / failed / none — `.noAnchors` in
+  Swift — plus an optional `reason`) on every ready listing entry
+  (`RecordingSession.utcFit`) and every published manifest
+  (`RecordingManifest.utcFit`). `RecordingManifest` also decodes
+  `standalone` and `timestampSemantics` (`device_monotonic_nanoseconds`)
+  and tolerates `utc_accuracy_ns` 0 or absent (standalone sessions make no
+  UTC claim); `isStandalone` reads them.
+- **`RecordingSession.retryable`** on incomplete entries: true while the
+  device is still working on the session, false once only a discard helps.
+- **`RecordingState.stopping`** — the device reports it itself; `stop()`
+  returns with it and the recorder tears down in the background.
+- **`ErrorCode.recorderStopping`** (409, retryable, on `start()` while a
+  stop is in flight) and **`ErrorCode.ptsCacheMissing`** (409, on a live ack
+  the device cannot release yet; offload that segment after stop).
+- **Ack overloads:** `ack(_:index:left:right:imu:frames:)` (dual without an
+  MCAP), `ack(_:index:left:right:)` (live), `ack(_:index:imu:frames:)`
+  (delivered). `ack(_:segment:)` picks the right one from the manifest
+  entry, including the five-hash form when a 1.1.x card lists an MCAP.
+- **Time anchors** send `previous_round_trip_ns` — the measured round trip
+  of the previous anchor call in the same exchange — so the device can
+  widen or drop a slow anchor. Cadence stays 15 s. `RecordingControl` and
+  `TimeSync` document the 1.2 rules: an anchor within 30 s before start,
+  and anchors flowing for the whole recording or the session publishes
+  with device-clock timestamps.
+- **Session logs** may now list `start-time-anchors.json`,
+  `live-time-anchors.json`, and `end-time-anchors.json` beside
+  `clock-model.json`; `logs(_:)` and the courier take them like any other
+  log.
+- `ArtifactRef` gains `delivered` (default false; omitted from the wire
+  unless true).
+
+### Sample app
+
+- The Station upload toggle, upload-progress rows, and "Station owns
+  deletion" gating are gone; the Uplink screen scans, lists, and forgets.
+- The synthesized `stopping` overlay is gone: `RecordPhase.stopping` now
+  comes from the device.
+- Recordings rows read `isRecording`, `retryable`, and `utcFit`.
+- `DeviceStore.supportsLiveOffload` (firmware ≥ 1.2.0) sits beside the
+  existing firmware gates; the sample does not drive `liveOffload` itself.

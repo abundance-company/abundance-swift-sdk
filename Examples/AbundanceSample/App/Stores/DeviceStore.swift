@@ -42,36 +42,44 @@ final class DeviceStore {
 
     // MARK: - Record phase (device truth + optimistic overlay)
 
-    /// The SDK's `RecordingState` has no `stopping` (stop returns when the
-    /// device has stopped); the UI wants one, so the overlay adds it while a
-    /// command is in flight — transiently ahead of truth, never contradicting
-    /// a reported terminal state.
+    /// Every phase is the device's own `RecordingState` (firmware 1.2.0
+    /// reports `stopping` itself: stop returns at once and the recorder
+    /// tears down in the background). The one overlay left is `starting`
+    /// while the start command is in flight — the gap before the pushed
+    /// state lands — transiently ahead of truth, never contradicting a
+    /// reported terminal state.
     enum RecordPhase: Equatable {
         case idle, starting, recording, stopping, error, unknown
     }
 
-    private enum PendingKind { case start, stop }
-    private struct PendingCommand {
-        let kind: PendingKind
+    private struct PendingStart {
         let deadline: Date
     }
 
-    private var pending: PendingCommand?
+    private var pendingStart: PendingStart?
 
     var recordPhase: RecordPhase {
-        if let pending, pending.deadline > Date() {
-            return pending.kind == .start ? .starting : .stopping
+        if let pendingStart, pendingStart.deadline > Date() {
+            return .starting
         }
         switch snapshot?.recordingState {
         case .idle: return .idle
         case .starting: return .starting
         case .recording: return .recording
+        case .stopping: return .stopping
         case .error: return .error
         case .unknown, nil: return .unknown
         }
     }
 
     var isPaired: Bool { device != nil }
+
+    /// Firmware 1.2.0 offers a recording session's sealed video pairs for
+    /// offload before it stops (`recordings.liveOffload`); older firmware
+    /// answers 404 for an unpublished session.
+    var supportsLiveOffload: Bool {
+        FirmwareVersion(device?.firmwareVersion ?? "0") >= FirmwareVersion("1.2.0")
+    }
 
     /// The Wi-Fi routes ship in firmware 1.1.0; they 404 below that.
     var supportsStation: Bool {
@@ -89,7 +97,7 @@ final class DeviceStore {
     var rebootRequired: Bool { snapshot?.rebootRequired ?? false }
 
     /// Storage watchdog parked the recorder (firmware 1.1.18+); clears once
-    /// space is freed on the card or the staging volume.
+    /// space is freed on the card.
     var storageParked: Bool { snapshot?.recordingErrorCode == .storageParked }
 
     /// `maintenance.reboot()`; the reply lands before the reboot fires, so
@@ -284,8 +292,9 @@ final class DeviceStore {
             if recordingSince == nil { recordingSince = Date() }
         case .idle, .error:
             recordingSince = nil
-        case .unknown, nil:
-            break // a terminal state will clear it; unknown keeps the anchor
+        case .stopping, .unknown, nil:
+            // The take is not over until idle; unknown keeps the anchor.
+            break
         }
     }
 
@@ -297,30 +306,29 @@ final class DeviceStore {
         guard let device else { return }
         note = nil
         interruption = nil       // new take, fresh slate
-        pending = PendingCommand(kind: .start, deadline: Date().addingTimeInterval(8))
+        pendingStart = PendingStart(deadline: Date().addingTimeInterval(8))
         scheduleExpiry()
         do {
             try await device.recording.start()
         } catch {
-            pending = nil
+            pendingStart = nil
             note = Self.describe(error)
         }
     }
 
     /// `recording.stop()` sends the closing anchors itself; an anchor failure
-    /// never blocks the stop. Afterwards the device converts and publishes on
-    /// its own — the `sessionPublished` event says when downloads can begin.
+    /// never blocks the stop. It returns with the device already reporting
+    /// `stopping` (firmware 1.2.0+), so no overlay is needed; afterwards the
+    /// device publishes on its own — the `sessionPublished` event says when
+    /// downloads can begin.
     func stop() async {
         guard !stopInFlight, let device else { return }
         stopInFlight = true
         defer { stopInFlight = false }
         note = nil
-        pending = PendingCommand(kind: .stop, deadline: Date().addingTimeInterval(8))
-        scheduleExpiry()
         do {
             try await device.recording.stop()
         } catch {
-            pending = nil
             note = Self.describe(error)
         }
     }
@@ -330,28 +338,23 @@ final class DeviceStore {
     func dismissInterruption() { interruption = nil }
 
     private func reconcile() {
-        guard let p = pending else { return }
-        let state = snapshot?.recordingState ?? .unknown
-        switch p.kind {
-        case .start:
-            if state == .recording || state == .starting {
-                pending = nil
-            } else if state == .error {
-                pending = nil
-                note = "Recording didn't start."
-            }
-        case .stop:
-            if state == .idle || state == .error {
-                pending = nil
-            }
+        guard pendingStart != nil else { return }
+        switch snapshot?.recordingState ?? .unknown {
+        case .recording, .starting:
+            pendingStart = nil
+        case .error:
+            pendingStart = nil
+            note = "Recording didn't start."
+        default:
+            break
         }
     }
 
     private func scheduleExpiry() {
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(8.5))
-            guard let self, let p = self.pending, p.deadline <= Date() else { return }
-            self.pending = nil
+            guard let self, let p = self.pendingStart, p.deadline <= Date() else { return }
+            self.pendingStart = nil
         }
     }
 
@@ -387,6 +390,8 @@ final class DeviceStore {
             switch e.code {
             case .rebootRequired:
                 return "The camera finished a firmware update and needs one reboot before it can record."
+            case .recorderStopping:
+                return "The camera is still stopping the previous recording — try again in a moment."
             case .stationDisabled:
                 return "This firmware only hosts the camera's own network; joining an uplink is disabled."
             case .dualStream:

@@ -31,15 +31,20 @@ SoftAP name the firmware broadcasts).
 | `device.preview.nalUnits()` + `PreviewSampleBufferAssembler` + `SampleBufferVideoView` | `PreviewModel` — the raw altitude, used because the viewfinder wants connecting/stalled/error phases. H.265 on 1.1.x firmware, H.264 on 1.0.x; the assembler follows the codec each NAL unit carries. `PreviewVideoView(preview:)` is the one-line alternative |
 | `snapshot.rebootRequired` + `device.maintenance.reboot()` | `CameraTabView` shows a banner with a Reboot button on the boot that applied a firmware update (the device refuses `recording.start()` with `412 reboot_required` until then) |
 | `device.recordings.offload(_:to:)` | `OffloadStore` — the whole-session courier (manifest → verified downloads → ordered acks → logs) projected into per-session progress UI |
-| `device.recordings.list()` / `discard` | The "On the camera" section in Recordings; incomplete sessions offer Discard, the only way to reclaim their space |
+| `device.recordings.list()` / `discard` | The "On the camera" section in Recordings; a session still recording or being recovered shows a spinner (`isRecording`, `retryable`), a ready one its `utcFit` verdict, and an incomplete one the camera gave up on offers Discard, the only way to reclaim its space |
 | `device.deviceLog(lines:)` | Settings ▸ Device details — the device's durable event log, newest first |
 | `AbundanceError` | `DeviceStore.describe(_:)` — the single place wire errors become user-facing text |
 
+Not exercised here: `device.recordings.liveOffload(_:to:)`, the firmware
+1.2 mid-recording drain (sealed video pairs → two-hash acks). The sample
+waits for a session to publish and offloads it whole, which is the simpler
+path for short sessions; `DeviceStore.supportsLiveOffload` is the gate an
+app would put in front of it.
+
 Station (`device.station`) is observed but not driven: firmware 1.1.11 and
 later refuses to join an uplink (`409 station_disabled`), so the Uplink
-screen only scans, lists, and forgets networks and shows the upload target.
-The `AbundanceBroker` server types need an ingest service, not a phone UI;
-see the SDK reference for both.
+screen only scans, lists, and forgets networks. Firmware 1.2 removed
+Station upload altogether; the phone is the only offload path.
 
 ## Notes for production apps
 
@@ -53,8 +58,9 @@ see the SDK reference for both.
   `.ts` segments play through a hidden HLS playlist served from a loopback
   HTTP server (`LocalMediaServer`), because AVPlayer accepts neither bare
   `.ts` files nor `file://` playlists.
-- A fielded 1.1.x camera serves each session as one MCAP dataset per segment
-  (per-eye H.265, IMU, frame timing, and audio inside) once it has retired the
-  source files. The sample saves and lists those sessions but has no MCAP
-  reader, so they show as datasets and do not play; the files are in
-  Files ▸ Abundance Sample for any MCAP tool.
+- A card written by 1.1.x firmware may serve a session as one MCAP dataset
+  per segment (per-eye H.265, IMU, frame timing, and audio inside) once it
+  retired the source files; 1.2 firmware never builds MCAPs. The sample saves
+  and lists those sessions but has no MCAP reader, so they show as datasets
+  and do not play; the files are in Files ▸ Abundance Sample for any MCAP
+  tool.

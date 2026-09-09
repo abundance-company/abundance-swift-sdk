@@ -3,7 +3,8 @@ import AbundanceDeviceKit
 
 /// Recordings: the phone's library, playable in-app. Clips still on the camera
 /// surface at the top (`recordings.list()`) with a Save button only when there
-/// are any; a session the device marked incomplete can only be discarded.
+/// are any; a session the camera is still working on (recording, recovering)
+/// waits, and one it gave up on can only be discarded.
 struct RecordingsView: View {
     @Environment(DeviceStore.self) private var store
     @Environment(LocalLibraryStore.self) private var library
@@ -132,25 +133,30 @@ struct RecordingsView: View {
 
     private func subtitle(for session: RecordingSession) -> String {
         let base = "\(session.segmentCount) segment\(session.segmentCount == 1 ? "" : "s") · \(format(bytes: session.totalBytes))"
-        if session.isDraining {
-            // Still moving from the camera's internal staging to the card;
-            // it lists as ready by itself once the last MCAP lands.
-            let drained = session.segmentsDrained ?? 0
-            return base + " · preparing (\(drained) on the card)"
-        }
-        if session.isStandalone {
-            return base + " · device-clock session, card only"
+        if session.isRecording {
+            // Its sealed video pairs could be pulled now (`liveOffload`);
+            // this sample waits for the CSVs, audio, and manifest at stop.
+            return base + " · recording (\(session.offerableSegments) offerable)"
         }
         if session.state == .incomplete {
+            if session.retryable == true {
+                // Recovering or publishing: it lists as ready by itself.
+                return base + " · waiting on the camera"
+            }
             return base + " · incomplete"
+        }
+        if let fit = session.utcFit, !fit.isUTC {
+            // Published with device-clock timestamps (no usable phone
+            // anchors); it offloads like any other session.
+            return base + " · device-clock timestamps"
         }
         return base
     }
 
     @ViewBuilder private func deviceRowControl(_ session: RecordingSession) -> some View {
-        if session.isDraining {
-            // Discarding a draining session would throw away good data that
-            // is about to become downloadable.
+        if session.isRecording || (session.state == .incomplete && session.retryable == true) {
+            // The camera is still working on it; a discard would throw away
+            // data that is about to become downloadable.
             ProgressView().controlSize(.small)
         } else if session.state == .incomplete {
             Button("Discard") {

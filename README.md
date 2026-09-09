@@ -4,13 +4,16 @@
 Swift client library for the Abundance device: pairing, recording control,
 preview streaming, capture settings, session offload, and firmware updates.
 
-Targets device firmware 1.0.6 through 1.1.19. Firmware 1.1.x records
-capture profile 2: per-eye H.265, a PCM sidecar, and one MCAP dataset per
-segment, which is the only artifact left once the device retires its
-sources. The offload courier handles every manifest shape, the preview
-decodes H.265 and H.264, and the settings surface follows the 1.1.19 ranges.
-A 1.0.x client model of a `.ts` triple per segment no longer matches what a
-fielded device serves; see the changelog for the breaking changes.
+Targets device firmware 1.2.x. Firmware 1.2 records capture profile 2 —
+per-eye H.265 plus IMU and frame-timing CSVs per 120 s segment, and one
+session-level PCM sidecar — and offers a session's sealed video pairs for
+offload while it is still recording (`liveOffload`). Every published
+session offloads; its `utc_fit` says whether the timestamps are UTC or
+device-clock. Cards written by 1.0.x and 1.1.x are still readable (the
+courier keeps the legacy `.ts` triple, the 1.1.x MCAP-beside-sources shape,
+and retired MCAP-only sessions), but new recordings follow the 1.2 shape.
+The preview decodes H.265 and H.264, and the settings surface follows the
+1.1.19 ranges. See `CHANGELOG.md` for the API deltas.
 
 SDK reference: https://abundance.company/swift-sdk
 Device API: https://abundance.company/api
@@ -20,8 +23,3 @@ Firmware changelog: https://abundance.company/firmware
 
 - `Sources/AbundanceDeviceKit` — the Swift library.
 - `Examples/AbundanceSample` — a complete iPhone app built on the SDK.
-- `reference-broker/` — a small Go implementation of the Station upload
-  broker contract (announce, artifact PUT, complete). Run it as-is to receive
-  device uploads on your own machine or an S3-compatible store, or read it as
-  the reference for implementing the three endpoints in your backend. See
-  `reference-broker/deploy/README.md` for local, Fly.io, and S3 setups.
