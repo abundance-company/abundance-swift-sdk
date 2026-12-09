@@ -1,0 +1,12 @@
+{
+  "ap": {
+    "ssid": "SAI4-12345678",
+    "channel": 36,
+    "width_mhz": 80
+  },
+  "saved": [],
+  "station": {
+    "state": "disconnected",
+    "has_internet": false
+  }
+}

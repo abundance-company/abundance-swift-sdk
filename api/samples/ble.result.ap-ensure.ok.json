@@ -1,0 +1,11 @@
+{
+  "op": "ap_ensure",
+  "state": "ok",
+  "ap": {
+    "ssid": "SAI4-12345678",
+    "bssid": "56:31:23:0e:cd:36",
+    "channel": 36,
+    "up": true,
+    "psk_enc": "AAECAwQFBgcICQoLz/YQPbWocggq3xC7QsylYgBmY9UFKPGLoIXQDzHMnKyVnALH"
+  }
+}

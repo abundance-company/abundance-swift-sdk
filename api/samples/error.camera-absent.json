@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "camera_absent",
+    "message": "no camera connected",
+    "retryable": true
+  }
+}

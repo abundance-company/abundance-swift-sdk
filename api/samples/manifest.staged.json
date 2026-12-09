@@ -1,0 +1,74 @@
+{
+  "version": 2,
+  "state": "published",
+  "session_id": "s000412_k3f9qa",
+  "device_id": "12345678-90ab-4cde-8f01-23456789abcd",
+  "factory_uuid": "0000020000000001",
+  "camera_firmware_version": "A4-CAM 2.4.1",
+  "nanopi_firmware_version": "1.3.7",
+  "recovered": false,
+  "dropped_segment_indices": [],
+  "utc_accuracy_ns": 4600000,
+  "absolute_uvc_latency_calibrated": false,
+  "imu_time_offset_ns": -5400000,
+  "utc_fit": {
+    "status": "ok"
+  },
+  "video_bitrate_mbps": 5,
+  "capture_profile": 2,
+  "capture_health": "pass",
+  "sd_card": {
+    "cid": "9f5449303030303030a1b2c3d4016a01",
+    "manfid": "0x00009f",
+    "serial": "0xa1b2c3d4",
+    "size_bytes": 255869321216
+  },
+  "segments": [
+    {
+      "index": 0,
+      "video_left": {
+        "name": "s000412_k3f9qa_00000_left.ts",
+        "size_bytes": 12000,
+        "sha256": "031ca5928b19979dc122d4c7a4311d86bd2b3229a13cb264d8f765139451719c"
+      },
+      "video_right": {
+        "name": "s000412_k3f9qa_00000_right.ts",
+        "size_bytes": 12000,
+        "sha256": "83b43a3b8d7cd3408124a198f8290ac383e0848dcdaae4e7c9014a19fd3dfc1d"
+      },
+      "imu": {
+        "name": "s000412_k3f9qa_00000.csv",
+        "size_bytes": 251,
+        "sha256": "510d04218667c83edf108d4734a7721871166dacb4678eb78ce92de6309f120d"
+      },
+      "frames": {
+        "name": "s000412_k3f9qa_00000_frames.csv",
+        "size_bytes": 238,
+        "sha256": "4b83aafcccc1d7cbbbf060ce79c8ff304d66c64585465a8f02783715e7ab8575"
+      }
+    },
+    {
+      "index": 1,
+      "video_left": {
+        "name": "s000412_k3f9qa_00001_left.ts",
+        "size_bytes": 12000,
+        "sha256": "ff573565bc3dd5f7d78340f4772b2138960119cec1a145f612907818851704cb"
+      },
+      "video_right": {
+        "name": "s000412_k3f9qa_00001_right.ts",
+        "size_bytes": 12000,
+        "sha256": "60fb43eb7c9a7f5c2384d20f3d2d100b5992ae93d29be390d6b5e8315db3089b"
+      },
+      "imu": {
+        "name": "s000412_k3f9qa_00001.csv",
+        "size_bytes": 251,
+        "sha256": "510d04218667c83edf108d4734a7721871166dacb4678eb78ce92de6309f120d"
+      },
+      "frames": {
+        "name": "s000412_k3f9qa_00001_frames.csv",
+        "size_bytes": 238,
+        "sha256": "4b83aafcccc1d7cbbbf060ce79c8ff304d66c64585465a8f02783715e7ab8575"
+      }
+    }
+  ]
+}

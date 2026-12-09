@@ -1,0 +1,12 @@
+{
+  "op": "time",
+  "state": "ok",
+  "code": 200,
+  "body": {
+    "boot_id": "9b2f4c1e-7d3a-4e8b-a5c6-0f1e2d3c4b5a",
+    "fpga_ns": 5412370000000,
+    "time_synced": true,
+    "uncertainty_ns": 8000000,
+    "utc_unix_ns": 1794400000000000000
+  }
+}

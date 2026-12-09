@@ -1,0 +1,13 @@
+{
+  "op": "record_start",
+  "state": "error",
+  "error": "refused",
+  "code": 412,
+  "body": {
+    "error": {
+      "code": "time_not_synced",
+      "message": "synchronize UTC time immediately before recording",
+      "retryable": true
+    }
+  }
+}

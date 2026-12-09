@@ -1,0 +1,9 @@
+{
+  "lines": [
+    "? 5412 9b2f4c1e api DELETE /v1/recordings/s000412_k3f9qa/segments/0 409 0ms bytes=201 peer=9e1c0a52-31f4-4c2b-8d7e-5a6b7c8d9e0f err=left_sha_mismatch",
+    "? 5412 9b2f4c1e api DELETE /v1/recordings/s000412_k3f9qa/segments/1 409 0ms bytes=133 peer=9e1c0a52-31f4-4c2b-8d7e-5a6b7c8d9e0f err=ack_out_of_order",
+    "? 5412 9b2f4c1e api DELETE /v1/recordings/s000412_k3f9qa/segments/0 200 0ms bytes=15 peer=9e1c0a52-31f4-4c2b-8d7e-5a6b7c8d9e0f",
+    "? 5412 9b2f4c1e session-discarded s000411_d4h6rx",
+    "? 5412 9b2f4c1e api DELETE /v1/recordings/s000411_d4h6rx 200 0ms bytes=19 peer=9e1c0a52-31f4-4c2b-8d7e-5a6b7c8d9e0f"
+  ]
+}

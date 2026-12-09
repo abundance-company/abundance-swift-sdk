@@ -1,0 +1,68 @@
+{
+  "accepted": {
+    "ae_apply_latency_s": {
+      "max": 10,
+      "min": 0
+    },
+    "ae_damping": {
+      "max": 1,
+      "min": 0.05
+    },
+    "ae_deadband": {
+      "max": 60,
+      "min": 0.5
+    },
+    "ae_full_jump_ratio": {
+      "max": 50,
+      "min": 1
+    },
+    "ae_full_jump_rest_s": {
+      "max": 60,
+      "min": 0
+    },
+    "ae_highlight_trim": {
+      "max": 0.9,
+      "min": 0
+    },
+    "ae_hold_reapply_s": {
+      "max": 600,
+      "min": 0
+    },
+    "ae_min_actuation_gap_s": {
+      "max": 10,
+      "min": 0
+    },
+    "ae_target_luma": {
+      "max": 235,
+      "min": 16
+    },
+    "anti_flicker_hz": [
+      50,
+      60
+    ],
+    "pwm_mitigation": {
+      "requires_anti_flicker_hz": 50,
+      "values": [
+        false,
+        true
+      ]
+    },
+    "video_bitrate_mbps": {
+      "max": 10,
+      "min": 2
+    }
+  },
+  "ae_apply_latency_s": 0.35,
+  "ae_damping": 0.7,
+  "ae_deadband": 4,
+  "ae_full_jump_ratio": 2,
+  "ae_full_jump_rest_s": 2,
+  "ae_highlight_trim": 0.1,
+  "ae_hold_reapply_s": 2,
+  "ae_min_actuation_gap_s": 0.35,
+  "ae_pinned": [],
+  "ae_target_luma": 110,
+  "anti_flicker_hz": 50,
+  "pwm_mitigation": false,
+  "video_bitrate_mbps": 5
+}

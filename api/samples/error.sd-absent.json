@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "sd_absent",
+    "message": "no sd card mounted",
+    "retryable": true
+  }
+}

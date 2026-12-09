@@ -1,0 +1,33 @@
+{
+  "decoded": {
+    "anchor_age_min": 12,
+    "device_id_prefix": "12345678",
+    "firmware": "1.3.13",
+    "flag_names": [
+      "recording",
+      "camera_ready",
+      "ap_up",
+      "time_synced",
+      "screener"
+    ],
+    "flags": 79,
+    "hands_pct": 12,
+    "magic": "A4",
+    "problem_since_unix_mod_65536": 25020,
+    "recording_minutes": 12,
+    "screener_issue_names": [
+      "off_head",
+      "static",
+      "hands_out",
+      "live"
+    ],
+    "screener_issues": 163,
+    "sd_free_gb": 183,
+    "version": 1
+  },
+  "length": 20,
+  "local_name": "SAI4-12345678",
+  "manufacturer_data_hex": "413401123456784fb70001030d0c000ca30cbc61",
+  "manufacturer_id": 65535,
+  "service_uuid": "a4b1e000-0000-4000-8000-00000000a4a4"
+}

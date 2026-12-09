@@ -1,0 +1,27 @@
+{
+  "v": 1,
+  "seq": 10,
+  "ts": 1794400000.25,
+  "data": {
+    "type": "segment_ready",
+    "segment": {
+      "session": "s000412_k3f9qa",
+      "index": 0,
+      "video": {
+        "name": "",
+        "size_bytes": 0,
+        "sha256": ""
+      },
+      "imu": {
+        "name": "s000412_k3f9qa_00000.csv",
+        "size_bytes": 251,
+        "sha256": "510d04218667c83edf108d4734a7721871166dacb4678eb78ce92de6309f120d"
+      },
+      "frames": {
+        "name": "s000412_k3f9qa_00000_frames.csv",
+        "size_bytes": 238,
+        "sha256": "4b83aafcccc1d7cbbbf060ce79c8ff304d66c64585465a8f02783715e7ab8575"
+      }
+    }
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "ap_ensure": {
+    "mac": "c82e3d63174f6659b4aedc6aed705bac038ba445d305f44156a44d110969ccd5",
+    "signed_message": "a4ble-v1|12345678-90ab-4cde-8f01-23456789abcd|00112233445566778899aabbccddeeff|ap_ensure"
+  },
+  "commands": [
+    {
+      "args": "",
+      "mac": "c82e3d63174f6659b4aedc6aed705bac038ba445d305f44156a44d110969ccd5",
+      "op": "ap_ensure",
+      "signed_message": "a4ble-v1|12345678-90ab-4cde-8f01-23456789abcd|00112233445566778899aabbccddeeff|ap_ensure"
+    },
+    {
+      "args": "",
+      "mac": "fa00829325b473281932be7bdb94cd221d81ee57fe2ddcc1521e6e86fab353af",
+      "op": "record_start",
+      "signed_message": "a4ble-v1|12345678-90ab-4cde-8f01-23456789abcd|00112233445566778899aabbccddeeff|record_start"
+    },
+    {
+      "args": "",
+      "mac": "133b28e37be16154d3c16c2e98d226293a64e4d5a06388b12cf4ef83f94df5b5",
+      "op": "record_stop",
+      "signed_message": "a4ble-v1|12345678-90ab-4cde-8f01-23456789abcd|00112233445566778899aabbccddeeff|record_stop"
+    },
+    {
+      "args": "{\"unix_ns\":1790000000000000000,\"uncertainty_ns\":20000000}",
+      "mac": "94b1a21c099b93814d0c6445819645b5d2ef3561197092066eadd19d75eb7a37",
+      "op": "time",
+      "signed_message": "a4ble-v1|12345678-90ab-4cde-8f01-23456789abcd|00112233445566778899aabbccddeeff|time|{\"unix_ns\":1790000000000000000,\"uncertainty_ns\":20000000}"
+    },
+    {
+      "args": "{\"seq\":41}",
+      "mac": "025af862923455b0bf9d06fe72ebdf194a412694513209867ab9cd33c64894ba",
+      "op": "stop_seen",
+      "signed_message": "a4ble-v1|12345678-90ab-4cde-8f01-23456789abcd|00112233445566778899aabbccddeeff|stop_seen|{\"seq\":41}"
+    }
+  ],
+  "device_id": "12345678-90ab-4cde-8f01-23456789abcd",
+  "local_name": "SAI4-12345678",
+  "nonce": "00112233445566778899aabbccddeeff",
+  "psk": {
+    "aad": "a4ble-v1|12345678-90ab-4cde-8f01-23456789abcd|00112233445566778899aabbccddeeff|ap_ensure",
+    "format": "base64(iv[12] || AES-256-GCM ciphertext || tag[16])",
+    "iv_hex": "000102030405060708090a0b",
+    "key_hex": "5b62aa1da209845d4ecb6a4ea43f5aba0dd07dc90baceaff7c2a0a4bb8aeb1bd",
+    "plaintext": "q7Rk2Vx9Lm4Tb8Wc3Nz6",
+    "psk_enc": "AAECAwQFBgcICQoL3bYBKB2taN14bT8DwTY3egyPlyB8eC4bl0rMBJ6m+c1XqA0K"
+  },
+  "secret": "Ab12Cd34Ef56Gh78"
+}

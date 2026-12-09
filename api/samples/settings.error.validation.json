@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "validation",
+    "message": "anti_flicker_hz must be 50 or 60",
+    "retryable": false
+  }
+}

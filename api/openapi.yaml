@@ -1,0 +1,2672 @@
+openapi: 3.1.0
+info:
+  title: A4 Device HTTP API
+  version: 1.3.13
+  summary: The HTTP API the A4 camera serves on its own Wi-Fi network.
+  description: |
+    Reference for the HTTP API of the A4 recording device, firmware **1.3.13
+    (build number 43)**; the wire is unchanged since 1.3.10 (build 40). Only
+    firmware 1.3.x is covered; 1.0 to 1.2 are not supported.
+
+    The firmware is the source of truth. Every field, enum and status code
+    here comes from the firmware's handlers and JSON structs.
+
+    ## Reaching the device
+
+    The A4 hosts its own Wi-Fi access point (SoftAP). The SSID is
+    `SAI4-<first 8 characters of the device id>` (the device id is a UUID, so these are its first hex group). **Wi-Fi is off at boot.**
+    A phone turns it on over Bluetooth LE with the signed `ap_ensure` command,
+    which also returns the access point's per-boot WPA2 password (`psk_enc`,
+    AES-GCM encrypted to the camera secret). The BLE protocol (advertisement,
+    GATT service `a4b1e000-0000-4000-8000-00000000a4a4`, signed operations) is
+    documented separately (see `ble.md` in this directory).
+
+    Once joined, the device is at `192.168.42.1` and serves this API on port
+    `8443` over **plain HTTP**. The per-boot Wi-Fi password is the network
+    credential; the bearer token from `POST /v1/pair` is the API credential.
+
+    ## Authentication and capabilities
+
+    `GET /v1/health` and `POST /v1/pair` are open. Every other route needs
+    `Authorization: Bearer <session_token>` from `POST /v1/pair` (or
+    `POST /v1/token/refresh`). A missing, invalid or expired token is
+    `401 unauthorized`.
+
+    Each route also needs one **capability**: `metrics`, `control`, `config`
+    or `offload`. Pairing grants all four. A token without the route's
+    capability gets `403 capability_denied`. Each operation lists its
+    capability under `x-capability`.
+
+    Tokens last 720 hours (30 days). The device keeps at most 8 paired
+    clients; pairing a ninth rotates out the oldest. The A4's own Bluetooth
+    bridge (`ble-bridge`) is one of the 8 once a Bluetooth `time`,
+    `record_start` or `record_stop` has run.
+
+    ## Responses and errors
+
+    Success bodies are the raw JSON payload (no wrapper). Application errors
+    use one envelope:
+
+    ```json
+    {"error": {"code": "sd_absent", "message": "no sd card mounted", "retryable": true}}
+    ```
+
+    - `code` is stable and machine-readable; switch on it.
+    - `message` is human-facing and may change.
+    - `retryable` says whether repeating the same request later can succeed
+      without the user changing anything (always present; `false` when not set).
+    - `details` is present only on some codes (hash mismatches,
+      `update_already_attempted`).
+
+    The HTTP status for each code is fixed (see `ErrorCode`). Some responses
+    do **not** use the envelope:
+
+    - The router's own `404 page not found` for an unknown path and
+      `405 Method Not Allowed` for a known path with the wrong method. Both
+      are `text/plain`, and they are sent before authentication runs.
+    - On artifact downloads, the HTTP file server's own answers to range and
+      conditional headers: `416` (`text/plain`), `412` and `304` (empty
+      bodies). See "Transfers".
+
+    ## Session layouts and `card_only`
+
+    A recording session is one directory on the SD card. Firmware 1.3 has two
+    layouts, chosen by the device configuration (`SESSION_LAYOUT`):
+
+    - **live** (default since 1.3.0). `session-manifest.json` (version 3,
+      `layout: "live"`) exists from before the first frame and grows by one
+      entry at each 120 s segment seal. Raw clock and IMU rows go to the cloud
+      by card; there is no on-device publish step and no PCM audio sidecar
+      (audio is the AAC track inside each left-eye `.ts`). **You offload live
+      sessions from the SD card, with any exFAT card reader or at a hub (a
+      field base where A4s charge and cards are collected), never over this
+      API.** The manifest, segment, IMU, frames, video, MCAP, audio and
+      segment-ack routes all answer `409 card_only` for them. The recordings listing still shows them
+      (state `ready` with a `utc_fit` once ended; `incomplete` with reason
+      `recording in progress; N segments on the card` while recording), so a
+      client can see what is on the card and discard it (not the session
+      being recorded). Builds before 37 differ (see "Fixed in 1.3.7 (build
+      37)" below).
+    - **staged** (rollback layout, the 1.2 behaviour). Capture stages under a
+      hidden directory until a stop-time publish step writes per-segment UTC
+      CSVs and the version 2 manifest. These sessions are offloadable by
+      phone: list, manifest, download each artifact, then ack with every hash.
+      While recording, sealed video pairs can already be pulled and acked
+      (per-segment release).
+
+    The listing has **no layout field**. To tell a card-only session from a
+    phone-offloadable one, request its manifest: `409 card_only` means card
+    only. Per-session log routes (`/logs`) and `DELETE /v1/recordings/{id}`
+    work for both layouts.
+
+    `segment_ready` and `session_published` events never fire for live
+    sessions (see `events.md`).
+
+    ### Fixed in 1.3.7 (build 37): live sessions on older firmware
+
+    The recorder writes each live segment entry's `frames` as an integer (the
+    frame count). Firmware before build 37 expects an object there, so it
+    cannot read any live manifest that lists at least one segment. Build 37
+    reads the integer, and 1.3.7 behaves as described above. Units still on
+    an older build (1.3.6 is build 36) show a live-layout session like this:
+
+    - **While recording:** `state: incomplete`, `segment_count: 0`, reason
+      `recording in progress; 0 segments offerable` (the staged wording),
+      `retryable: true`.
+    - **After it ends:** `state: incomplete`, `segment_count: 0`, reason
+      `recording ended without a stop; recovery pending`, `retryable: true`,
+      and it stays that way for good. Waiting does not help.
+    - **Manifest, segment and artifact reads:** `500 internal`
+      (`"storage error"`), not `409 card_only`.
+    - A live session with no sealed segment yet (the first 120 s) parses and
+      behaves as described above.
+
+    Compare `firmware_number` (from `/v1/health`, `/v1/capabilities` or
+    pairing) rather than guess. Below 37 means the defect: a client cannot
+    reliably tell a card-only session from the listing or from a manifest
+    probe, so treat a `500` on the manifest of a session that is not plainly
+    staged as "probably card-only" rather than "no path". On those builds
+    every session is live unless the unit was configured for the staged
+    layout, so a phone-offload flow should assume card-only by default.
+    `DELETE /v1/recordings/{id}` still works. From 37 on, a `500` on a
+    manifest is a real device error.
+
+    ## Transfers
+
+    Artifact downloads support `Range`, `If-Range` and conditional `ETag`
+    requests (`206 Partial Content`). Each carries `ETag: "<sha256>"`,
+    `X-Abundance-SHA256: <sha256>` and `X-Abundance-Finalized: true`.
+
+    To resume a download, send one range: `Range: bytes=<bytes you hold>-`.
+    The answer is `206` with the artifact's own `Content-Type` and
+    `Content-Range: bytes <first>-<last>/<size>`. Send a single range only.
+    A request with several ranges may come back as `multipart/byteranges` or
+    as the whole file with `200`.
+
+    A range that starts at or past the end of the file gets
+    `416 Range Not Satisfiable`, with `Content-Range: bytes */<size>` and the
+    `text/plain` body `invalid range: failed to overlap`. It has no error
+    envelope. It means you already hold `<size>` bytes or more. Do not retry
+    the same range. Hash the bytes you hold and compare with the manifest
+    SHA-256: if they match, the download is complete; if not, drop them and
+    download again without `Range`.
+
+    A failing `If-Match` gets `412` with an empty body. That is not one of the
+    enveloped `412` codes. A matching `If-None-Match` gets `304`.
+
+    ## Stability
+
+    Operations marked `x-internal: true` are Abundance diagnostics. They are
+    documented so their presence is not a surprise, but they are not part of
+    the public contract and may change or disappear in any build. Operations
+    marked `x-stability: diagnostic` are public but their content is
+    free-form (log lines, filesystem entry names) and must not be parsed for
+    behaviour.
+servers:
+  - url: http://192.168.42.1:8443
+    description: The A4 on its own SoftAP (SSID SAI4-xxxxxxxx).
+security:
+  - bearerToken: []
+tags:
+  - name: Pairing
+    description: Identity, pairing and token lifetime.
+  - name: Device
+    description: Status, capabilities, settings, power and storage.
+  - name: Time
+    description: Phone-to-device UTC anchoring. Required before recording.
+  - name: Recording
+    description: Start and stop recording.
+  - name: Preview
+    description: Live H.265 viewfinder stream.
+  - name: Screener
+    description: Pictures behind live footage-quality problems.
+  - name: Events
+    description: Server-sent event stream of device state.
+  - name: Wi-Fi
+    description: SoftAP and station state. Station mode is disabled in 1.3.x.
+  - name: Update
+    description: Firmware update by signed bundle.
+  - name: Recordings
+    description: Sessions on the SD card, phone offload (staged layout only) and discard.
+  - name: Logs
+    description: Per-session log artifacts and the client-written user_metadata.json.
+  - name: Diagnostics
+    description: Free-form or internal diagnostics.
+
+paths:
+  /v1/health:
+    get:
+      operationId: getHealth
+      tags: [Pairing]
+      summary: Liveness and identity
+      description: Open (no token). Use it to confirm you reached an A4 and to read its firmware version and number.
+      security: []
+      responses:
+        '200':
+          description: The device is up.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Health'}
+              example: {status: ok, device_id: 3f9a1c27-d84e-4b6a-9e0c-5b7d2a1f8e64, firmware_version: 1.3.13, firmware_number: 43}
+
+  /v1/pair:
+    post:
+      operationId: pair
+      tags: [Pairing]
+      summary: Pair and get a session token
+      description: |
+        Open (no token). Being on the SoftAP is the only gate: any client that
+        joined the network may pair. `client_id` is self-assigned and stable per
+        client install; pairing again with the same id replaces that client's
+        token. At most 8 clients are kept, the A4's Bluetooth bridge included
+        once a Bluetooth command has used it; the oldest is rotated out.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PairRequest'}
+            example: {client_id: 6c1e2b0a-4f3d-4c55-9a1e-2f7d3b9c8e10, client_name: Acme Inspector (iPhone)}
+      responses:
+        '200':
+          description: Paired.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PairResponse'}
+              example:
+                device_id: 3f9a1c27-d84e-4b6a-9e0c-5b7d2a1f8e64
+                firmware_version: 1.3.13
+                firmware_number: 43
+                session_token: q2v1Yl0m3l8bTq4Zr9wKkq1yS6v0cXo2b7nJ3pE4fUg
+                token_expires_at: 1765843200
+                capabilities: [metrics, control, config, offload]
+        '422': {$ref: '#/components/responses/Validation'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/token/refresh:
+    post:
+      operationId: refreshToken
+      tags: [Pairing]
+      summary: Issue a fresh token
+      description: Issues a new token with the same capabilities and a new 720 h lifetime. No request body. Any capability suffices. The old token stays valid until its own expiry; re-pairing (POST /v1/pair with the same client_id) is what revokes a client's earlier tokens.
+      responses:
+        '200':
+          description: New token.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TokenResponse'}
+              example: {session_token: Zx9bQm2w5PqLr0Tn8sVu1yKj4cHd7gFe3aBi6oNl2Ws, token_expires_at: 1765929600, capabilities: [metrics, control, config, offload]}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/time:
+    post:
+      operationId: syncTime
+      tags: [Time]
+      summary: Send the phone's UTC time (add a time anchor)
+      x-capability: control
+      description: |
+        The A4 has no trusted wall clock. Each call pairs the phone's UTC time
+        with the device's monotonic counter at the moment the request arrived
+        and stores it as an anchor for this boot.
+
+        - `POST /v1/recording/start` requires an anchor younger than **30 s**
+          (`412 time_not_synced` otherwise), so send this immediately before
+          starting.
+        - Send it before `PUT /v1/update/bundle` too, so the update result can
+          carry `bundle_received_utc`.
+        - To tighten the anchor, measure each call's round trip and send it as
+          `previous_round_trip_ns` on the next call; the device then corrects
+          (or drops) the previous anchor before storing the new one.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TimeSyncRequest'}
+            example: {unix_ns: 1763200000123456789, uncertainty_ns: 20000000, previous_round_trip_ns: 18400000}
+      responses:
+        '200':
+          description: Anchor stored.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TimeSyncResponse'}
+              example:
+                time_synced: true
+                boot_id: 7d0c4e2a-5b1f-4a63-8f0e-1c2d3e4f5a6b
+                utc_unix_ns: 1763200000123456789
+                fpga_ns: 84211337000
+                uncertainty_ns: 20000000
+                previous_anchor: {round_trip_ns: 18400000, uncertainty_ns: 9200000, dropped: false}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '422': {$ref: '#/components/responses/Validation'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/status:
+    get:
+      operationId: getStatus
+      tags: [Device]
+      summary: Device snapshot
+      x-capability: metrics
+      description: |
+        The full dynamic device state. Groups that cannot be read are absent,
+        never zero-filled. The same object is carried by `snapshot`, `state`
+        and `telemetry` events on `GET /v1/events`.
+      responses:
+        '200':
+          description: Current snapshot.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DeviceSnapshot'}
+              examples:
+                recording: {$ref: '#/components/examples/SnapshotRecording'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+
+  /v1/capabilities:
+    get:
+      operationId: getCapabilities
+      tags: [Device]
+      summary: Identity and capability set
+      x-capability: metrics
+      description: |
+        Identity and firmware build. `capabilities` is the fixed set the
+        device grants at pairing (on 1.3.x all four), not read from the
+        calling token. For the calling token's own capabilities use the
+        `capabilities` in the `POST /v1/pair` or `POST /v1/token/refresh`
+        response.
+      responses:
+        '200':
+          description: Static identity.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StaticSnapshot'}
+              example: {device_id: 3f9a1c27-d84e-4b6a-9e0c-5b7d2a1f8e64, factory_uuid: 0000020000000001, firmware_version: 1.3.13, firmware_number: 43, capabilities: [metrics, control, config, offload]}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+
+  /v1/events:
+    get:
+      operationId: streamEvents
+      tags: [Events]
+      summary: Live state stream (SSE)
+      x-capability: metrics
+      description: |
+        `text/event-stream`. The first frame (seq 1) is a full `snapshot`. Then
+        `state`, `snapshot` (every 20 s), `telemetry`, `segment_ready`,
+        `session_published` and `error` frames, plus a `: ping` comment every
+        15 s. There is no resume: on reconnect you get a new seq 1 snapshot. A
+        subscriber that falls 16 frames behind is disconnected. From build 40
+        a state change first seen on the 20 s heartbeat sends a `state` frame
+        just before that `snapshot`, and each buffer alert fires once per
+        fill. Full reference: `events.md`.
+      responses:
+        '200':
+          description: 'Event stream. Each frame is `data: <EventEnvelope JSON>` followed by a blank line.'
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: SSE frames. Each `data:` line holds one `EventEnvelope`.
+              example: |
+                data: {"v":1,"seq":1,"ts":1763200000.512,"data":{"type":"snapshot","snapshot":{"meta":{"device_uptime_s":812.4,"time_synced":true}}}}
+
+                : ping
+
+          x-sse-data-schema: {$ref: '#/components/schemas/EventEnvelope'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/device-log:
+    get:
+      operationId: getDeviceLog
+      tags: [Diagnostics]
+      summary: Tail of the device event log
+      x-capability: metrics
+      x-stability: diagnostic
+      description: |
+        The tail of the durable on-device event log ("black box"), oldest line
+        first, exactly as stored. Lines are free-form text for people; do not
+        parse them.
+      parameters:
+        - name: n
+          in: query
+          description: Number of lines. Default 100; values above 500 are capped at 500.
+          schema: {type: integer, minimum: 1, default: 100, maximum: 500}
+      responses:
+        '200':
+          description: Log lines.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DeviceLog'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '422': {$ref: '#/components/responses/Validation'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/debug/ble:
+    get:
+      operationId: getBLEDebug
+      tags: [Diagnostics]
+      summary: BLE event ring (internal)
+      x-capability: metrics
+      x-internal: true
+      description: |
+        **Internal Abundance diagnostic; not part of the public contract.** The
+        last 512 BLE subsystem events plus BLE health, for reading back field
+        connection failures. Holds no secrets. `404 not_found` where BLE does
+        not run.
+      parameters:
+        - name: since_ns
+          in: query
+          description: Return only events newer than this Unix time in nanoseconds.
+          schema: {type: integer, format: int64, minimum: 0}
+      responses:
+        '200':
+          description: BLE events.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BLEDebugSnapshot'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Validation'}
+
+  /v1/storage:
+    get:
+      operationId: getStorageBreakdown
+      tags: [Diagnostics]
+      summary: Where the card's bytes went
+      x-capability: metrics
+      x-stability: diagnostic
+      description: |
+        Attributes the recording volume's used bytes to its top-level entries
+        (for example `.Trashes` left by a desktop). Top level only, sizes only;
+        entry names are whatever is on the filesystem. The A4 caches the result
+        for up to 60 s, because walking a full card takes several seconds;
+        `cached_age_s` says how old the answer is.
+
+        With no card mounted the A4 answers `200` with every byte count `0` and
+        `entries` null, without scanning. A pulled card, or a different card,
+        shows on the next call. The same card put back within 60 s can still
+        get the cached scan if nothing called this route while it was out;
+        pass `refresh` to rescan. This is build 40 and later;
+        1.3.9 (39) and earlier list the A4's own root filesystem at the
+        mountpoint as if it were the card, so check `storage.volumes[].mounted`
+        in `GET /v1/status` first.
+      parameters:
+        - name: refresh
+          in: query
+          description: '`1` forces a rescan instead of the cached result. Any other value is ignored.'
+          schema: {type: string, enum: ['1']}
+      responses:
+        '200':
+          description: Breakdown.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StorageBreakdown'}
+              example:
+                mountpoint: /mnt/sdcard
+                total_bytes: 255869321216
+                free_bytes: 201326592000
+                used_bytes: 54542729216
+                unaccounted_bytes: 12582912
+                entries:
+                  - {name: recordings, bytes: 54398205952, known: true}
+                  - {name: logs, bytes: 131940352, known: true}
+                scan_seconds: 1.82
+                cached_age_s: 0
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+
+  /v1/settings:
+    get:
+      operationId: getSettings
+      tags: [Device]
+      summary: Capture settings and their accepted ranges
+      x-capability: metrics
+      description: |
+        Current capture settings plus `accepted`, the range of every field, so a
+        client builds its UI from the device. AE (auto-exposure) knobs listed in
+        `ae_pinned` were set explicitly; unlisted knobs track the firmware default.
+      responses:
+        '200':
+          description: Settings.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Settings'}
+              examples:
+                default: {$ref: '#/components/examples/SettingsDefault'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '500': {$ref: '#/components/responses/Internal'}
+    put:
+      operationId: putSettings
+      tags: [Device]
+      summary: Patch capture settings
+      x-capability: config
+      description: |
+        Partial update: omitted fields keep their value. The resulting state is
+        validated as a whole (`pwm_mitigation: true` requires
+        `anti_flicker_hz: 50`). Setting an AE knob pins it; listing it in
+        `ae_reset` unpins it back to the firmware default (a knob may not be
+        set and reset in the same request). Refused while recording or starting.
+        Bitrate applies from the next recording; anti-flicker at the next
+        pipeline start. Returns the full settings object.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SettingsPatch'}
+            example: {anti_flicker_hz: 60, pwm_mitigation: false, ae_reset: [ae_deadband]}
+      responses:
+        '200':
+          description: Applied settings.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Settings'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '409': {$ref: '#/components/responses/RecordingActive'}
+        '422': {$ref: '#/components/responses/Validation'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/wifi/scan:
+    get:
+      operationId: scanWiFi
+      tags: [Wi-Fi]
+      summary: Scan for nearby networks
+      x-capability: config
+      x-internal: true
+      description: Synchronous scan. Refused (`409 recording_active`) while recording, starting, or while any preview stream is open.
+      responses:
+        '200':
+          description: Networks found.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WiFiScan'}
+              example:
+                networks:
+                  - {ssid: Workshop, rssi_dbm: -58, channel: 36, band: '5', security: wpa2, saved: false}
+                scanned_uptime_s: 1022.7
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '409': {$ref: '#/components/responses/RecordingActive'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/wifi:
+    get:
+      operationId: getWiFi
+      tags: [Wi-Fi]
+      summary: Saved networks, station and SoftAP state
+      description: The saved networks, the station link state and the SoftAP's SSID, channel and width.
+      x-capability: config
+      x-internal: true
+      responses:
+        '200':
+          description: Wi-Fi state.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WiFiState'}
+              example:
+                saved: []
+                station: {state: disconnected}
+                ap: {ssid: SAI4-3f9a1c27, channel: 6, width_mhz: 20}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '500': {$ref: '#/components/responses/Internal'}
+    post:
+      operationId: joinWiFi
+      tags: [Wi-Fi]
+      summary: Join a network as a station (disabled in 1.3.x)
+      x-capability: config
+      x-internal: true
+      description: |
+        **Station mode is disabled in firmware 1.3.x**: this always answers
+        `409 station_disabled` (the single radio would drag the SoftAP to the
+        uplink's channel). The request and response shapes below are what the
+        route accepts when a build enables it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/WiFiJoinRequest'}
+      responses:
+        '200':
+          description: Joined (only on a build with station mode enabled).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StationStatus'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '409':
+          description: '`station_disabled` (always on 1.3.x), or `join_failed` (only on a build with station mode enabled; never on 1.3.x).'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {error: {code: station_disabled, message: 'station mode is disabled: this device only hosts its own network', retryable: false}}
+        '422':
+          description: Invalid body (only on a build with station mode enabled; never on 1.3.x, which answers `409 station_disabled` before reading the body).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/wifi/{ssid}:
+    delete:
+      operationId: forgetWiFi
+      tags: [Wi-Fi]
+      summary: Forget a saved network
+      description: Removes a saved station network. Answers `404 not_found` when the SSID is not saved.
+      x-capability: config
+      x-internal: true
+      parameters:
+        - name: ssid
+          in: path
+          required: true
+          description: The saved SSID, percent-encoded once. 1.3.9 (39) and earlier decode it twice, so an SSID containing `%` is not found (`404`) or refused (`422`).
+          schema: {type: string}
+      responses:
+        '200':
+          description: Forgotten.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [forgotten]
+                properties:
+                  forgotten: {type: boolean, description: Always true.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/Validation'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/preview:
+    get:
+      operationId: streamPreview
+      tags: [Preview]
+      summary: Live H.265 viewfinder stream
+      x-capability: control
+      description: |
+        A long-lived binary stream of the left eye, encoded H.265.
+
+        **Framing** (`Content-Type: application/vnd.abundance.h265-preview.v1`):
+
+        1. An 8-byte header: `41 42 50 56` (`"ABPV"`), format version `0x01`,
+           codec byte, two reserved `0x00` bytes. Codec `0x02` = H.265/HEVC
+           (all 1.3.x firmware). Codec `0x01` = H.264 was the pre-2.0-capture
+           pipeline and is never sent by 1.3.x; a client should reject any
+           codec it does not know.
+        2. Then repeating frames: `uint32` big-endian length, then one NAL unit
+           of that many bytes, Annex-B start codes stripped. There are no
+           timestamps; render on arrival.
+
+        The stream starts (and resumes after any gap) at parameter sets
+        (VPS/SPS/PPS) followed by an IDR. Each viewer has a queue of 256 NAL
+        units (~8 to 9 s at `high`, ~14 s at `low`); a viewer that falls that far
+        behind is skipped forward to the next parameter set. The stream survives
+        recording start and stop with a short stall. It ends when the source
+        fails or the daemon shuts down; reconnect.
+
+        The `200` and the 8-byte header are sent before the first frame, so a
+        client can see nothing for a few seconds while `stream.state` is
+        `starting`.
+
+        **Colour.** The pixels are full range. From 1.3.11 (41) the stream's
+        parameter sets say so (full range, BT.601 matrix, BT.709 primaries and
+        transfer). Earlier builds mark them limited range; a decoder that
+        trusts that shows the picture darker, so treat it as full range.
+
+        Subscribing starts the preview pipeline if the recorder is not running.
+        One pipeline serves every viewer: the first subscriber picks `quality`,
+        later viewers get what is already running. `high` is 30 fps at the
+        `video_bitrate_mbps` setting; `low` is 15 fps at a fixed 4 Mbps, for
+        weak links. While recording, the stream is the recorder's own encode
+        and `quality` has no effect.
+      parameters:
+        - name: quality
+          in: query
+          schema: {type: string, enum: [high, low], default: high}
+      responses:
+        '200':
+          description: Preview stream.
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/vnd.abundance.h265-preview.v1:
+              schema: {type: string, format: binary}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '412':
+          description: '`camera_absent` (no camera, and not recording) or `sd_absent` (no card mounted; refused so a viewfinder never promises a recording that cannot start).'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '422': {$ref: '#/components/responses/Validation'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/screener/moments:
+    get:
+      operationId: listScreenerMoments
+      tags: [Screener]
+      summary: Pictures behind live footage problems
+      x-capability: control
+      description: |
+        While recording, the on-device screener checks the footage every second
+        and, when it flags a problem, keeps the picture it measured (left eye,
+        384x240): up to 3 in a row for the same problem, 10 s apart (the count starts again when the problem changes or clears), the last 20 of the current
+        recording. Kept in RAM only; a new recording starts with none. Newest
+        first. An empty list when nothing is kept or the screener is off.
+      responses:
+        '200':
+          description: Moments.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ScreenerMoments'}
+              example:
+                moments:
+                  - {id: 0a1b2c3d-95000000000, age_ms: 4200, problems: [off_head, hands_out], hands: 0.02, width: 384, height: 240}
+                  - {id: 0a1b2c3d-90000000000, age_ms: 9200, problems: [hands_out], hands: 0.04, width: 384, height: 240}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+
+  /v1/screener/moments/{id}:
+    get:
+      operationId: getScreenerMoment
+      tags: [Screener]
+      summary: One moment's picture (JPEG)
+      x-capability: control
+      description: The picture as a JPEG (quality 85, 384x240; ~8 KB on a plain indoor scene, 8.4 to 8.8 KB measured on 1.3.12 (42); busier scenes are larger, dark ones as small as ~2 KB), encoded on request. Grey when the hand model is off. Immutable for a given id.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, pattern: '^[0-9a-f]{8}-[0-9]{1,20}$'}
+      responses:
+        '200':
+          description: JPEG picture.
+          headers:
+            Cache-Control: {schema: {type: string, const: 'private, max-age=86400, immutable'}}
+          content:
+            image/jpeg:
+              schema: {type: string, format: binary}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/recording/start:
+    post:
+      operationId: startRecording
+      tags: [Recording]
+      summary: Start recording
+      x-capability: control
+      description: |
+        No request body. Preconditions are checked in this order and each
+        refusal is a distinct code:
+
+        1. `412 reboot_required` - a firmware update was applied this boot.
+        2. `412 update_card_inserted` - the card in the slot is an update card.
+        3. `412 time_not_synced` - no `POST /v1/time` anchor in the last 30 s.
+        4. `412 camera_absent` - no camera connected.
+        5. `412 sd_absent` - no SD card mounted.
+        6. `412 sd_unsupported_filesystem` - the card is FAT32; it must be exFAT.
+        7. `409 recorder_stopping` - a previous stop is still tearing down; retry when idle.
+
+        `202` with `state: "starting"` when this call started the recorder;
+        `200` with `changed: false` and the current state when it was already
+        running. Watch `recording.state` on `GET /v1/events` for `recording`.
+
+        This route does not check free space. A start on a card with under
+        4 GiB free still gets `202 starting`. The recorder then checks the card
+        itself, opens no session and parks: it refuses to record until the card
+        has room. `recording` then reads `state: idle` with
+        `error_code: storage_parked` and `halt_reason: sd_budget`, and has no
+        `session_id`. The recorder stays parked until you free up space on the
+        card and send a start again. The recorder also parks, and ends the
+        running session, when free space drops under 1 GiB.
+      responses:
+        '200':
+          description: Already recording or starting; nothing changed.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecordingCommandResult'}
+              example: {changed: false, state: recording}
+        '202':
+          description: Start enqueued.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecordingCommandResult'}
+              example: {changed: true, state: starting}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '409':
+          description: '`recorder_stopping`.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {error: {code: recorder_stopping, message: the recorder is stopping; retry once it is idle, retryable: true}}
+        '412':
+          description: A start precondition failed (see the list above).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {error: {code: time_not_synced, message: synchronize UTC time immediately before recording, retryable: true}}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/recording/stop:
+    post:
+      operationId: stopRecording
+      tags: [Recording]
+      summary: Stop recording
+      x-capability: control
+      description: |
+        No request body. The stop is enqueued, not finished: `202` with
+        `state: "stopping"`. A stop sent while a previous stop is still
+        tearing down also answers `202` with `changed: true` and
+        `state: "stopping"`. Starting again is refused with
+        `409 recorder_stopping` until the recorder is idle. `200` with
+        `changed: false` when nothing was recording.
+      responses:
+        '200':
+          description: Nothing to stop.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecordingCommandResult'}
+              example: {changed: false, state: idle}
+        '202':
+          description: Stop enqueued.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecordingCommandResult'}
+              example: {changed: true, state: stopping}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/device/reboot:
+    post:
+      operationId: reboot
+      tags: [Device]
+      summary: Reboot
+      x-capability: control
+      description: |
+        The A4 answers `202` first, then reboots ~1.5 s later, so the response
+        arrives before the network drops. If the reboot command itself fails,
+        the A4 stays up and sends no error response. The A4 refuses a reboot
+        while `recording`. A device stuck in `starting` can still be rebooted.
+        Wi-Fi comes back off: turn it on again over BLE.
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '409': {$ref: '#/components/responses/RecordingActive'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/device/shutdown:
+    post:
+      operationId: shutdown
+      tags: [Device]
+      summary: Power off
+      x-capability: control
+      description: The same rules as reboot apply. The A4 answers `202`, then powers off ~1.5 s later.
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '409': {$ref: '#/components/responses/RecordingActive'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/sd/eject:
+    post:
+      operationId: ejectSD
+      tags: [Device]
+      summary: Unmount the SD card
+      x-capability: control
+      description: Unmounts the recording card so it can be pulled safely. Refused while recording or starting. Answers `changed:false` when no card was mounted. The card stays unmounted until it is pulled and reinserted or the A4 reboots; there is no remount call. Until then recording start answers `412 sd_absent`.
+      responses:
+        '200':
+          description: Unmounted, or nothing to unmount.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [changed]
+                properties:
+                  changed: {type: boolean, description: true when this call unmounted a card.}
+              example: {changed: true}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '409':
+          description: '`recording_active` or `sd_busy` (files still in use; retry).'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/update/bundle:
+    put:
+      operationId: putUpdateBundle
+      tags: [Update]
+      summary: Upload a signed firmware bundle
+      x-capability: control
+      description: |
+        Uploads a firmware bundle (`.tar.gz`) signed by Abundance's release key.
+        The device verifies the signature, then arms the bundle on its eMMC; it
+        installs on the next boot. Flow:
+
+        1. Stop recording.
+        2. `POST /v1/time` (so the update result can record `bundle_received_utc`).
+        3. `PUT /v1/update/bundle` with the raw bytes, `Content-Length` and
+           `X-Bundle-Signature`. Chunked uploads are refused (`411`). The A4
+           refuses the upload while recording and, from build 40, while the
+           recorder is starting (`409 recording_active`).
+        4. On `200`, `POST /v1/device/reboot`.
+        5. After reconnecting, read `GET /v1/update/last-result`. The update
+           succeeded only when `status` is `success` and `bundle_sha256` equals
+           the `sha256` from step 3. A matching `firmware_number` alone is not
+           proof: a failed install can already have written the new number.
+        6. On `success`, reboot once more before recording. Until then
+           recording start answers `412 reboot_required` and `GET /v1/status`
+           carries an `update` block.
+
+        Over this API, **any validly signed bundle installs on the next boot,
+        older and same-number builds included**: the installer checks the
+        signature and the bundle manifest, not the build number. Only update
+        cards compare build numbers (`already_current`, `card_older`, recorded
+        on the card only). A client that wants to avoid downgrades or
+        reinstalls must compare `firmware_number` from `GET /v1/health` with
+        the bundle's number itself before uploading. The device accepts only one
+        upload at a time.
+
+        **A failed install is not rolled back.** The installer replaces files
+        in order and stops at the first error, so after `install_failed` the
+        device runs whatever the installer left: old files, new files, or a mix.
+        `installed_version` and `installed_number` in the result are read back
+        from the device. The device deletes the bundle it had armed for
+        install, does not try it again on the next boot, and does not make
+        recording start answer `412 reboot_required`. A power cut during
+        the install is different: nothing is recorded and the next boot runs
+        the install again.
+
+        The device remembers the SHA-256 of the last bundle that passed the
+        signature check and ended as `success`, `install_failed` or
+        `manifest_invalid`. Sending those exact bytes again gets
+        `409 update_already_attempted`, with the earlier verdict in `details`.
+        Do not reboot after it. Re-signing does not help, because the device
+        checks the bundle bytes. Refusals before the installer runs
+        (`signature_invalid`, `extract_failed` and the others listed under
+        `GET /v1/update/last-result`) are not remembered, so you can send the
+        same bytes again.
+
+        To recover from a failed install, send a different bundle (a new
+        build), or use an update card. A card tries an `install_failed` bundle
+        once more, so a device attempts one bundle at most twice. If the device
+        already reports the card's build, the card run ends as
+        `already_current`, unless the card also has an `upgrade/force` file.
+      parameters:
+        - name: X-Bundle-Signature
+          in: header
+          required: true
+          description: Base64 (standard alphabet; line-wrapping tolerated) of the ASN.1 DER ECDSA P-256 signature over the bundle's SHA-256.
+          schema: {type: string}
+        - name: Content-Length
+          in: header
+          required: true
+          schema: {type: integer, format: int64}
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        '200':
+          description: Verified and armed. Reboot to install.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BundleReceipt'}
+              example: {sha256: 5f2c0b9e7a41d3c86e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f, size: 48213907}
+        '400':
+          description: '`signature_invalid` (header missing or signature does not verify).'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '409':
+          description: '`recording_active` (recording; from build 40 also while the recorder is starting), `update_transfer_in_progress`, or `update_already_attempted`. The same-bytes check runs before the signature check, so a resend of the last attempted bundle gets `409` even when its signature does not verify. A missing `X-Bundle-Signature` header is still `400`.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example:
+                error:
+                  code: update_already_attempted
+                  message: this exact upgrade bundle was already attempted
+                  retryable: false
+                  details: {bundle_sha256: 5f2c0b9e7a41d3c86e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f, bundle_version: 1.3.6, status: success}
+        '411':
+          description: '`length_required` - a chunked upload (no `Content-Length`). Sending the same request again fails the same way; send `Content-Length`. `retryable` is `false` from build 40, `true` on 1.3.9 (39) and earlier.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '422':
+          description: '`validation` - the body ended before `Content-Length` bytes arrived. Send the whole bundle again. `retryable` is `true` from build 40, `false` on 1.3.9 (39) and earlier. From build 40 an eMMC write failure other than out-of-space answers `500 internal` instead.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '507':
+          description: '`insufficient_space` on the eMMC. The device checks `Content-Length` before it reads any of the body: the bundle must fit in the free space, less 16 MiB that the device keeps free. The same error can also come during the upload or while arming. There is no other size limit.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+
+  /v1/update/last-result:
+    get:
+      operationId: getLastUpdateResult
+      tags: [Update]
+      summary: Verdict of the last update attempt
+      x-capability: metrics
+      description: |
+        The result of the last update attempt, as stored on the device, from
+        an API-pushed bundle or an update card. The updater writes it for every
+        outcome except `already_current` and `card_older` (see below). That
+        includes refusals before the installer runs: `multiple_bundles`,
+        `missing_signature`, `signature_invalid`, `ingest_failed` and
+        `extract_failed`. The route answers `404 not_found` when the updater
+        has never concluded an attempt on this device. Check `bundle_sha256` against
+        the bundle you sent: an older result stays here until the next attempt.
+
+        An update card that changes nothing on the device (`already_current`,
+        `card_older`) is recorded only in the receipt on the card
+        (`upgrade/results/<device_id>.json`), never here; after such a card
+        this route still returns the previous verdict. So `already_current`,
+        `card_older` and `confirmed` never appear in this response.
+      responses:
+        '200':
+          description: Last result.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/UpdateResult'}
+              example:
+                device_id: 3f9a1c27-d84e-4b6a-9e0c-5b7d2a1f8e64
+                factory_uuid: 0000020000000001
+                hostname: a4-3f9a1c27
+                status: success
+                bundle_sha256: 5f2c0b9e7a41d3c86e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f
+                bundle_version: 1.3.6
+                previous_version: 1.3.5
+                installed_version: 1.3.6
+                bundle_number: 36
+                installed_number: 36
+                error: ''
+                attempts: 1
+                bundle_received_utc: '2026-11-15T09:12:44Z'
+                updater_version: 1.3.6
+                uptime_seconds: 21.4
+                wallclock: '2026-11-15T09:13:31Z'
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/recordings:
+    get:
+      operationId: listRecordings
+      tags: [Recordings]
+      summary: Sessions on the card
+      x-capability: offload
+      description: |
+        Every session directory on the card, newest first, including ones that
+        can never be offloaded (state `incomplete` with a `reason`), so their
+        bytes are visible and discardable. Empty when no card is mounted.
+
+        The listing does not say which layout a session uses; see
+        "Session layouts and card_only" above. Firmware before build 37 lists
+        live sessions with segments as `incomplete` (see "Fixed in 1.3.7").
+      responses:
+        '200':
+          description: Sessions.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecordingsList'}
+              example:
+                recordings:
+                  - {id: s000142_k3m9qa, segment_count: 7, total_bytes: 1873204211, state: incomplete, reason: recording in progress; 7 segments on the card, retryable: true}
+                  - {id: s000141_p0x2rt, segment_count: 30, total_bytes: 8012377020, state: ready, utc_fit: {status: ok}}
+                  - {id: s000139_bb71zc, segment_count: 4, total_bytes: 1032118400, state: ready, utc_fit: {status: none, reason: stale_phone_time_anchors}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/recordings/{id}:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+    delete:
+      operationId: discardRecording
+      tags: [Recordings]
+      summary: Discard a session (no hash proof)
+      x-capability: offload
+      description: |
+        Deletes the session's recordings and logs outright, without the hash
+        proof an ack needs. The escape hatch for sessions that can never be
+        acked, and the way to free card space from a card-only session without
+        a hub. Destructive and logged on the device. Works for both layouts.
+        Succeeds if either recordings or logs existed. Refused with
+        `409 recording_active` (retryable) while the session is being recorded
+        or stopping: from start until the recorder is idle again after stop
+        (build 38 and later; 1.3.7 and older delete it). Any other session
+        can be discarded while a recording runs.
+      responses:
+        '200':
+          description: Discarded.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [discarded]
+                properties:
+                  discarded: {type: boolean, description: Always true.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: '`recording_active` - the session is still being recorded.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {error: {code: recording_active, message: the session is still being recorded, retryable: true}}
+        '422': {$ref: '#/components/responses/Validation'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/recordings/{id}/manifest:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+    get:
+      operationId: getRecordingManifest
+      tags: [Recordings]
+      summary: Session manifest with artifact hashes (staged layout)
+      x-capability: offload
+      x-layout: staged
+      description: |
+        The offload manifest: every remaining segment with each artifact's name,
+        size and SHA-256.
+
+        - **Live layout: `409 card_only`.** This is the intended way to tell
+          a card-only session. Firmware before build 37 answers `500
+          internal` instead for a live session with at least one sealed
+          segment (see "Fixed in 1.3.7" above); there, treat that as probably
+          card-only.
+        - Staged layout, after stop: the published manifest (`state:
+          "published"`, version 2). Segments whose video was already pulled
+          mid-session carry `delivered: true` on `video_left`/`video_right`.
+        - Staged layout, while recording: a partial manifest (`state:
+          "recording"`), sealed video pairs only, no `imu`/`frames`/`audio`/
+          `utc_fit`. `404` while nothing is sealed yet.
+      responses:
+        '200':
+          description: Manifest.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RecordingManifest'}
+              examples:
+                published: {$ref: '#/components/examples/ManifestPublished'}
+                partial: {$ref: '#/components/examples/ManifestPartial'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/OffloadConflict'}
+        '422': {$ref: '#/components/responses/Validation'}
+        '500':
+          description: |
+            `internal` ("storage error"). Firmware before build 37 also
+            returns this for a live-layout session with at least one sealed
+            segment (fixed in 1.3.7, which answers `409 card_only`).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {error: {code: internal, message: storage error, retryable: false}}
+
+  /v1/recordings/{id}/segments/{index}:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+      - $ref: '#/components/parameters/SegmentIndex'
+    get:
+      operationId: getSegmentVideoLegacy
+      tags: [Recordings]
+      summary: Single-panorama segment video (legacy; always 409 on 1.3.x sessions)
+      x-capability: offload
+      deprecated: true
+      description: |
+        Serves the single panoramic `.ts` of a version 1 (pre-2.0-capture)
+        segment. Every session 1.3.x records is two-eye, so this answers
+        `409 dual_stream` (fetch `video/left` and `video/right`) or
+        `409 card_only`.
+      responses:
+        '200': {$ref: '#/components/responses/Artifact'}
+        '206': {$ref: '#/components/responses/ArtifactPartial'}
+        '416': {$ref: '#/components/responses/RangeNotSatisfiable'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/OffloadConflict'}
+        '422': {$ref: '#/components/responses/Validation'}
+        '500': {$ref: '#/components/responses/Internal'}
+    delete:
+      operationId: ackSegment
+      tags: [Recordings]
+      summary: Ack a segment (delete it after proving receipt)
+      x-capability: offload
+      x-layout: staged
+      description: |
+        Deletes a segment's artifacts once the client proves it holds every one
+        of them, by passing each artifact's SHA-256 as a query parameter (DELETE
+        bodies are not used). Fail-closed: a missing hash is `422`, a wrong hash
+        is `409 <artifact>_sha_mismatch` with `details: {expected, got}`.
+
+        Which hashes are required:
+
+        | Segment | Required |
+        |---|---|
+        | Two-eye, after stop | `left_sha256`, `right_sha256`, `csv_sha256`, `frames_sha256` (+ `mcap_sha256` if the manifest lists an `mcap`) |
+        | Two-eye, video already delivered mid-session | `csv_sha256`, `frames_sha256` |
+        | Two-eye, still recording (staged per-segment release) | `left_sha256`, `right_sha256` |
+        | MCAP-only (cards from 1.1.x firmware) | `mcap_sha256` |
+        | Single panorama (version 1) | `sha256`, `csv_sha256`, `frames_sha256` |
+
+        Live layout: `409 card_only`. A mid-session ack whose frame-time cache
+        is missing is `409 pts_cache_missing`; ack it after stop.
+
+        After stop, ack segments in index order. From build 40, acking a
+        segment while an earlier segment is not acked yet gets
+        `409 ack_out_of_order` (`retryable: false`); ack the earlier segment
+        first. 1.3.9 (39) and earlier answer `409 segment_active` with
+        `retryable: true` instead, and retrying does not help.
+      parameters:
+        - {name: left_sha256, in: query, schema: {$ref: '#/components/schemas/Sha256'}}
+        - {name: right_sha256, in: query, schema: {$ref: '#/components/schemas/Sha256'}}
+        - {name: csv_sha256, in: query, description: Hash of the `imu` artifact., schema: {$ref: '#/components/schemas/Sha256'}}
+        - {name: frames_sha256, in: query, schema: {$ref: '#/components/schemas/Sha256'}}
+        - {name: mcap_sha256, in: query, schema: {$ref: '#/components/schemas/Sha256'}}
+        - {name: sha256, in: query, description: Hash of the single-panorama `video` (version 1 only)., schema: {$ref: '#/components/schemas/Sha256'}}
+      responses:
+        '200':
+          description: Acked and deleted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AckResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: A hash mismatch (`left_sha_mismatch`, `right_sha_mismatch`, `csv_sha_mismatch`, `frames_sha_mismatch`, `mcap_sha_mismatch`, `sha_mismatch`), `card_only`, `segment_active` (still being written), `ack_out_of_order` (an earlier segment is not acked yet; build 40 and later) or `pts_cache_missing`.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+              example: {error: {code: left_sha_mismatch, message: left video hash does not match, retryable: false, details: {expected: 9b1d0c7e2f3a4b5c6d7e8f9012a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5, got: '0000000000000000000000000000000000000000000000000000000000000000'}}}
+        '422': {$ref: '#/components/responses/Validation'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/recordings/{id}/segments/{index}/video/{stream}:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+      - $ref: '#/components/parameters/SegmentIndex'
+      - name: stream
+        in: path
+        required: true
+        schema: {type: string, enum: [left, right]}
+    get:
+      operationId: getSegmentVideo
+      tags: [Recordings]
+      summary: One eye's video of a segment (staged layout)
+      x-capability: offload
+      x-layout: staged
+      description: |
+        MPEG-TS, H.265, 1920x1200 per eye. The left `.ts` also carries the AAC
+        audio track. `404` for a video already delivered mid-session. Live
+        layout: `409 card_only`.
+      responses:
+        '200': {$ref: '#/components/responses/Artifact'}
+        '206': {$ref: '#/components/responses/ArtifactPartial'}
+        '416': {$ref: '#/components/responses/RangeNotSatisfiable'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/OffloadConflict'}
+        '422': {$ref: '#/components/responses/Validation'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/recordings/{id}/segments/{index}/imu:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+      - $ref: '#/components/parameters/SegmentIndex'
+    get:
+      operationId: getSegmentIMU
+      tags: [Recordings]
+      summary: Segment IMU CSV (staged layout)
+      x-capability: offload
+      x-layout: staged
+      description: |
+        IMU samples for exactly this segment's frames, timestamps in Unix UTC
+        nanoseconds (or device-clock nanoseconds when the session's `utc_fit`
+        is not `ok`). Produced at stop: `404` while the session records. Live
+        layout: `409 card_only`. `Content-Type: text/csv`.
+      responses:
+        '200': {$ref: '#/components/responses/Artifact'}
+        '206': {$ref: '#/components/responses/ArtifactPartial'}
+        '416': {$ref: '#/components/responses/RangeNotSatisfiable'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/OffloadConflict'}
+        '422': {$ref: '#/components/responses/Validation'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/recordings/{id}/segments/{index}/frames:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+      - $ref: '#/components/parameters/SegmentIndex'
+    get:
+      operationId: getSegmentFrames
+      tags: [Recordings]
+      summary: Segment frame-to-exposure map CSV (staged layout)
+      x-capability: offload
+      x-layout: staged
+      description: |
+        Frame index to exposure start/end, on the same timeline as the IMU CSV.
+        Produced at stop: `404` while the session records. Live layout:
+        `409 card_only`. `Content-Type: text/csv`.
+      responses:
+        '200': {$ref: '#/components/responses/Artifact'}
+        '206': {$ref: '#/components/responses/ArtifactPartial'}
+        '416': {$ref: '#/components/responses/RangeNotSatisfiable'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/OffloadConflict'}
+        '422': {$ref: '#/components/responses/Validation'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/recordings/{id}/segments/{index}/mcap:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+      - $ref: '#/components/parameters/SegmentIndex'
+    get:
+      operationId: getSegmentMCAP
+      tags: [Recordings]
+      summary: Segment MCAP (cards from 1.1.x firmware only)
+      x-capability: offload
+      deprecated: true
+      description: |
+        Serves an MCAP that 1.1.x firmware built on the device. Firmware 1.3.x
+        builds no MCAPs, so this is `404` for every session it records (and
+        `409 card_only` for live-layout sessions). Kept so old cards stay
+        offloadable.
+      responses:
+        '200': {$ref: '#/components/responses/Artifact'}
+        '206': {$ref: '#/components/responses/ArtifactPartial'}
+        '416': {$ref: '#/components/responses/RangeNotSatisfiable'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/OffloadConflict'}
+        '422': {$ref: '#/components/responses/Validation'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/recordings/{id}/audio:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+    get:
+      operationId: getSessionAudio
+      tags: [Recordings]
+      summary: Session PCM audio sidecar (off by default)
+      x-capability: offload
+      deprecated: true
+      description: |
+        The session-level lossless PCM sidecar. It is off by default in 1.3.x
+        (`AUDIO_PCM_SIDECAR=0`), so this is `404` ("session has no audio
+        sidecar") for staged sessions and `409 card_only` for live ones. Audio
+        is the AAC track inside each segment's left `.ts`.
+      responses:
+        '200': {$ref: '#/components/responses/Artifact'}
+        '206': {$ref: '#/components/responses/ArtifactPartial'}
+        '416': {$ref: '#/components/responses/RangeNotSatisfiable'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/OffloadConflict'}
+        '422': {$ref: '#/components/responses/Validation'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/recordings/{id}/logs:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+    get:
+      operationId: listSessionLogs
+      tags: [Logs]
+      summary: Session log artifacts
+      x-capability: offload
+      description: |
+        Finalized per-session log files with size and SHA-256. A file modified
+        in the last 3 s is left out (still being written). Works for both
+        layouts. `logs` is `null` when none are present.
+      responses:
+        '200':
+          description: Logs.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LogsList'}
+              example:
+                id: s000141_p0x2rt
+                logs:
+                  - {name: device.log, size_bytes: 48211, sha256: 1c4e8a0b2d3f405162738495a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f}
+                  - {name: user_metadata.json, size_bytes: 912, sha256: 7e6d5c4b3a291807f6e5d4c3b2a19080f7e6d5c4b3a291807f6e5d4c3b2a1908}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '422': {$ref: '#/components/responses/Validation'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/recordings/{id}/logs/{name}:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+      - $ref: '#/components/parameters/LogName'
+    get:
+      operationId: getSessionLog
+      tags: [Logs]
+      summary: Download one log
+      x-capability: offload
+      description: |
+        Served as `text/plain` whatever the file's real format. Range and ETag
+        headers as for other artifacts. `409 segment_active` while the file was
+        modified in the last 3 s. An unknown name is `422`.
+      responses:
+        '200': {$ref: '#/components/responses/Artifact'}
+        '206': {$ref: '#/components/responses/ArtifactPartial'}
+        '416': {$ref: '#/components/responses/RangeNotSatisfiable'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/OffloadConflict'}
+        '422': {$ref: '#/components/responses/Validation'}
+        '500': {$ref: '#/components/responses/Internal'}
+    delete:
+      operationId: ackSessionLog
+      tags: [Logs]
+      summary: Ack (delete) one log
+      x-capability: offload
+      description: |
+        Deletes the log. The `sha256` proof is optional for logs; when given it
+        must match (`409 sha_mismatch` with `details`). A log that can still grow
+        is refused and kept, with or without `sha256`: `409 recording_active`
+        while its session is being recorded (starting, recording or stopping),
+        and `409 segment_active` while the file was written in the last 3 s.
+        Without `sha256`, `recording_active` is checked first; with `sha256`,
+        `segment_active` is checked first, then the hash. Both are retryable
+        (build 39 and later; 1.3.8 and older delete the log).
+      parameters:
+        - {name: sha256, in: query, schema: {$ref: '#/components/schemas/Sha256'}}
+      responses:
+        '200':
+          description: Deleted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AckResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/OffloadConflict'}
+        '422': {$ref: '#/components/responses/Validation'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+  /v1/recordings/{id}/logs/user_metadata.json:
+    parameters:
+      - $ref: '#/components/parameters/SessionId'
+    put:
+      operationId: putUserMetadata
+      tags: [Logs]
+      summary: Write the session's user_metadata.json
+      x-capability: control
+      description: |
+        The one log a client writes: the app's own annotations for the session
+        (operator, pauses, tasks; any JSON object). Opaque to the device. Last
+        write wins (atomic replace). Mirrored beside the session's video, so it
+        travels with the card too; that copy goes when the last segment is
+        acked (build 38 and later; on older builds it stays until a discard), and the logs copy stays until its own ack or a discard. Body
+        must be a JSON object, at most 1 MiB.
+        The session must exist on the card (`404` otherwise). Other log names
+        get the router's plain-text `405` for PUT.
+
+        Reading and acking it uses the generic `/logs/{name}` routes (capability
+        `offload`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+              description: Any JSON object. A top-level string, array or number is refused.
+            example: {operator_id: op-118, task: assembly, pauses: [{start_ms: 120000, end_ms: 185000}]}
+      responses:
+        '200':
+          description: Stored. Returns the stored file's entry.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LogFile'}
+              example: {name: user_metadata.json, size_bytes: 96, sha256: 2b7d9e0f1a2c3b4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5}
+        '400':
+          description: '`validation` - the body could not be read.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CapabilityDenied'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '413':
+          description: '`too_large` - over 1 MiB.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+        '422': {$ref: '#/components/responses/Validation'}
+        '500': {$ref: '#/components/responses/Internal'}
+
+components:
+  securitySchemes:
+    bearerToken:
+      type: http
+      scheme: bearer
+      description: 'The `session_token` from `POST /v1/pair` or `POST /v1/token/refresh` (opaque base64url string). Send the header exactly as `Authorization: Bearer <token>`: the device matches `Bearer ` case-sensitively, so `bearer <token>` gets `401`.'
+
+  parameters:
+    SessionId:
+      name: id
+      in: path
+      required: true
+      description: 'Session id: `s<6 digits>_<6 lowercase alphanumerics>` (older cards: `YYYY_MM_DD_HH_MM_SS_<6>`). Anything else is `422 validation`.'
+      schema: {type: string, pattern: '^(?:s\d{6}|\d{4}_\d{2}_\d{2}_\d{2}_\d{2}_\d{2})_[a-z0-9]{6}$'}
+    SegmentIndex:
+      name: index
+      in: path
+      required: true
+      description: Zero-based segment index (120 s per segment), as plain decimal digits with no sign or leading zero. From build 40 anything else (`-1`, `+1`, `01`) is `422 validation`. 1.3.9 (39) and earlier read `+1` and `01` as 1.
+      schema: {type: integer, minimum: 0}
+    LogName:
+      name: name
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/LogName'}
+
+  headers:
+    ETag:
+      description: The artifact's SHA-256 in quotes.
+      schema: {type: string}
+    X-Abundance-SHA256:
+      description: The artifact's SHA-256 (lowercase hex). Use it as the ack proof after verifying the bytes.
+      schema: {$ref: '#/components/schemas/Sha256'}
+    X-Abundance-Finalized:
+      description: Always `true`; served artifacts never change.
+      schema: {type: string, const: 'true'}
+
+  responses:
+    Artifact:
+      description: The artifact bytes. `video/mp2t` for video, `text/csv` for IMU and frames, `application/octet-stream` for MCAP and audio, `text/plain` for logs.
+      headers:
+        ETag: {$ref: '#/components/headers/ETag'}
+        X-Abundance-SHA256: {$ref: '#/components/headers/X-Abundance-SHA256'}
+        X-Abundance-Finalized: {$ref: '#/components/headers/X-Abundance-Finalized'}
+      content:
+        video/mp2t: {schema: {type: string, format: binary}}
+        text/csv: {schema: {type: string}}
+        application/octet-stream: {schema: {type: string, format: binary}}
+        text/plain: {schema: {type: string}}
+    ArtifactPartial:
+      description: The requested byte range, with the same `Content-Type` as the full artifact.
+      headers:
+        Content-Range: {schema: {type: string}}
+        ETag: {$ref: '#/components/headers/ETag'}
+        X-Abundance-SHA256: {$ref: '#/components/headers/X-Abundance-SHA256'}
+        X-Abundance-Finalized: {$ref: '#/components/headers/X-Abundance-Finalized'}
+      content:
+        video/mp2t: {schema: {type: string, format: binary}}
+        text/csv: {schema: {type: string}}
+        application/octet-stream: {schema: {type: string, format: binary}}
+        text/plain: {schema: {type: string}}
+    RangeNotSatisfiable:
+      description: |
+        The `Range` starts at or past the end of the artifact. The response
+        has no error envelope and carries `Content-Range: bytes */<size>`. You
+        already hold `<size>` bytes or more, so check the hash (see
+        "Transfers").
+      headers:
+        Content-Range: {schema: {type: string}, description: '`bytes */<size>`'}
+      content:
+        text/plain: {schema: {type: string}, example: "invalid range: failed to overlap\n"}
+    Accepted:
+      description: Accepted; the action follows after a short delay.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [accepted]
+            properties:
+              accepted: {type: boolean, description: Always true.}
+    Unauthorized:
+      description: '`unauthorized` - missing, invalid or expired bearer token.'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+          example: {error: {code: unauthorized, message: invalid or expired token, retryable: false}}
+    CapabilityDenied:
+      description: '`capability_denied` - the token lacks this route''s capability.'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+          example: {error: {code: capability_denied, message: 'missing capability: control', retryable: false}}
+    Validation:
+      description: '`validation` - malformed body, id, index or parameter. `message` says which.'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+          example: {error: {code: validation, message: invalid segment index, retryable: false}}
+    NotFound:
+      description: '`not_found`.'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+          example: {error: {code: not_found, message: recording not found, retryable: false}}
+    RecordingActive:
+      description: '`recording_active` - stop the recording (or, for Wi-Fi scans, close the preview) first.'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+          example: {error: {code: recording_active, message: stop the recording first, retryable: true}}
+    OffloadConflict:
+      description: |
+        `card_only` (live-layout session: offloaded by card at a hub, not by
+        phone; not retryable), `segment_active` (still being written; retry),
+        `ack_out_of_order` (post-stop segment ack ahead of an earlier unacked
+        one; not retryable; build 40 and later),
+        `recording_active` (log ack of the session being recorded; retry),
+        `sha_mismatch` (ack proof does not match; `details` has both hashes),
+        `dual_stream` (legacy single-video route on a two-eye segment) or
+        `pts_cache_missing` (staged mid-session ack; retry after stop).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+          example: {error: {code: card_only, message: 'this session is offloaded by card at a hub, not by phone', retryable: false}}
+    Internal:
+      description: '`internal` - unexpected device failure. Some carry `retryable: true` (Wi-Fi reads).'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error: {$ref: '#/components/schemas/Error'}
+    Error:
+      type: object
+      required: [code, message, retryable]
+      properties:
+        code: {$ref: '#/components/schemas/ErrorCode'}
+        message: {type: string, description: Human-facing; may change between builds.}
+        retryable: {type: boolean, description: Repeating the request later can succeed without user action.}
+        details:
+          description: |
+            Present only on some codes. Hash mismatches: `{expected, got}`.
+            `update_already_attempted`: `{bundle_sha256, bundle_version, status}`.
+          type: object
+          additionalProperties: {type: string}
+    ErrorCode:
+      type: string
+      description: |
+        Every code the 1.3.x HTTP API emits, with its fixed HTTP status.
+        `ack_out_of_order` is new in build 40.
+        Clients must treat an unknown code as a generic failure of its status.
+
+        | Code | Status | Meaning |
+        |---|---|---|
+        | `unauthorized` | 401 | Missing, invalid or expired token. Pair again. |
+        | `capability_denied` | 403 | Token lacks the route's capability. |
+        | `not_found` | 404 | No such session, segment, artifact, log, moment, saved network or update result. |
+        | `validation` | 422 (400 when a PUT body cannot be read) | Malformed input, or a bundle upload cut short. |
+        | `too_large` | 413 | `user_metadata.json` over 1 MiB. |
+        | `length_required` | 411 | Chunked bundle upload (no `Content-Length`). |
+        | `signature_invalid` | 400 | Bundle signature missing or not valid. |
+        | `recording_active` | 409 | Stop recording first (settings, power, eject, update, Wi-Fi scan; scan also while preview is open; discard of the session being recorded or stopping; ack of one of its logs). From build 40 update also refuses while the recorder is starting. |
+        | `recorder_stopping` | 409 | A stop is still tearing down; retry start when idle. |
+        | `segment_active` | 409 | Artifact or log still being written; retry. |
+        | `ack_out_of_order` | 409 | Post-stop segment ack while an earlier segment is not acked yet; ack that one first. Build 40 and later (older builds send `segment_active`). |
+        | `card_only` | 409 | Live-layout session; offloaded by card at a hub, never by phone. |
+        | `dual_stream` | 409 | Legacy single-video route on a two-eye segment. |
+        | `pts_cache_missing` | 409 | Staged mid-session ack impossible for this segment; ack after stop. |
+        | `sha_mismatch` | 409 | Log hash (or legacy single-video hash) does not match. |
+        | `left_sha_mismatch`, `right_sha_mismatch`, `csv_sha_mismatch`, `frames_sha_mismatch`, `mcap_sha_mismatch` | 409 | That artifact's ack hash does not match. |
+        | `sd_busy` | 409 | Card files still in use; retry eject. |
+        | `station_disabled` | 409 | Station mode is off in 1.3.x. |
+        | `join_failed` | 409 | Station join failed (only when station mode is enabled). |
+        | `update_transfer_in_progress` | 409 | Another bundle upload is running. |
+        | `update_already_attempted` | 409 | These exact bundle bytes were already attempted; see `details`. |
+        | `reboot_required` | 412 | An update was applied this boot; reboot before recording. |
+        | `update_card_inserted` | 412 | An update card is in the slot; insert a recording card. |
+        | `time_not_synced` | 412 | No phone time anchor in the last 30 s. |
+        | `camera_absent` | 412 | No camera connected. |
+        | `sd_absent` | 412 | No SD card mounted. |
+        | `sd_unsupported_filesystem` | 412 | Card is FAT32; format it exFAT. |
+        | `insufficient_space` | 507 | Not enough eMMC space for the bundle. |
+        | `internal` | 500 | Unexpected failure. |
+
+        `retryable` as 1.3.x sends it:
+
+        - `true`: `recording_active`, `recorder_stopping`, `segment_active`,
+          `sd_busy`, `update_transfer_in_progress`, `time_not_synced`,
+          `camera_absent`, `sd_absent`, `insufficient_space`.
+        - `false`: `unauthorized`, `capability_denied`, `not_found`,
+          `validation` (except a cut-short bundle upload: `true`), `too_large`,
+          `length_required`, `signature_invalid`, `card_only`, `ack_out_of_order`,
+          `dual_stream`, `pts_cache_missing`, `sha_mismatch` and the five
+          `*_sha_mismatch` codes, `station_disabled`,
+          `update_already_attempted`, `reboot_required`,
+          `update_card_inserted`, `sd_unsupported_filesystem`.
+        - Varies: `internal` is `true` on the Wi-Fi routes, `false`
+          everywhere else.
+
+        1.3.9 (39) and earlier differ: `length_required` is `true`, a
+        cut-short upload's `validation` is `false`, and an out-of-order ack
+        gets `segment_active` (`true`), which does not clear with a retry.
+        Build 40 sends `ack_out_of_order` for it instead.
+
+        Not emitted by any 1.3.x build although older references list them:
+        `pairing_closed`, `bad_proof`, `rate_limited`, `restart_required`.
+        Build 40 removed them from the firmware's status table.
+        `join_failed` is in the firmware but unreachable on 1.3.x, because
+        station mode is off; it would be retryable.
+      enum:
+        - unauthorized
+        - capability_denied
+        - not_found
+        - validation
+        - too_large
+        - length_required
+        - signature_invalid
+        - recording_active
+        - recorder_stopping
+        - segment_active
+        - ack_out_of_order
+        - card_only
+        - dual_stream
+        - pts_cache_missing
+        - sha_mismatch
+        - left_sha_mismatch
+        - right_sha_mismatch
+        - csv_sha_mismatch
+        - frames_sha_mismatch
+        - mcap_sha_mismatch
+        - sd_busy
+        - station_disabled
+        - join_failed
+        - update_transfer_in_progress
+        - update_already_attempted
+        - reboot_required
+        - update_card_inserted
+        - time_not_synced
+        - camera_absent
+        - sd_absent
+        - sd_unsupported_filesystem
+        - insufficient_space
+        - internal
+
+    Sha256:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+      description: Lowercase hex SHA-256.
+
+    Capability:
+      type: string
+      enum: [metrics, control, config, offload]
+      description: |
+        `metrics`: read status, events, settings, logs. `control`: time, record,
+        preview, screener, power, eject, update upload, user metadata.
+        `config`: change settings, Wi-Fi. `offload`: list, download, ack and
+        discard recordings and logs.
+
+    FirmwareNumber:
+      type: integer
+      minimum: 1
+      description: Build number; goes up by one for every build. 1.3.7 is 37. Updates are decided by this number, not the version string. Absent on builds from before numbers.
+
+    Health:
+      type: object
+      required: [status, device_id, firmware_version]
+      properties:
+        status: {type: string, const: ok}
+        device_id: {type: string, description: "Stable device id, an RFC 4122 UUID string. The SoftAP SSID is `SAI4-` + its first 8 characters."}
+        firmware_version: {type: string, examples: [1.3.7]}
+        firmware_number: {$ref: '#/components/schemas/FirmwareNumber'}
+
+    PairRequest:
+      type: object
+      required: [client_id]
+      properties:
+        client_id: {type: string, minLength: 1, description: Self-assigned stable id for this client install.}
+        client_name: {type: string, description: 'Human-readable name, kept with the pairing record on the A4. 1.3.x does not show it anywhere; logs name the `client_id`.'}
+
+    PairResponse:
+      type: object
+      required: [device_id, firmware_version, session_token, token_expires_at, capabilities]
+      properties:
+        device_id: {type: string}
+        firmware_version: {type: string}
+        firmware_number: {$ref: '#/components/schemas/FirmwareNumber'}
+        session_token: {type: string}
+        token_expires_at: {type: integer, format: int64, description: Unix seconds.}
+        capabilities:
+          type: array
+          items: {$ref: '#/components/schemas/Capability'}
+
+    TokenResponse:
+      type: object
+      required: [session_token, token_expires_at, capabilities]
+      properties:
+        session_token: {type: string}
+        token_expires_at: {type: integer, format: int64, description: Unix seconds.}
+        capabilities:
+          type: array
+          items: {$ref: '#/components/schemas/Capability'}
+
+    TimeSyncRequest:
+      type: object
+      required: [unix_ns]
+      properties:
+        unix_ns: {type: integer, format: int64, exclusiveMinimum: 0, description: The phone's UTC time in Unix nanoseconds when it sent the request.}
+        uncertainty_ns: {type: integer, format: int64, exclusiveMinimum: 0, description: "The phone's bound on that time's error. Defaults to 1 s (1000000000) when omitted."}
+        previous_round_trip_ns: {type: integer, format: int64, minimum: 0, description: "The round trip the client measured for its previous `POST /v1/time`. Before the A4 stores the new anchor, it corrects the previous one. If the round trip is over 1 s (1000000000), the A4 drops the previous anchor. Otherwise it raises the previous anchor's uncertainty to at least half the round trip."}
+
+    TimeSyncResponse:
+      type: object
+      required: [time_synced, boot_id, utc_unix_ns, fpga_ns, uncertainty_ns]
+      properties:
+        time_synced: {type: boolean, description: Always true.}
+        boot_id: {type: string, description: Anchors only hold for this boot.}
+        utc_unix_ns: {type: integer, format: int64}
+        fpga_ns: {type: integer, format: int64, description: The device counter value paired with `utc_unix_ns`.}
+        uncertainty_ns: {type: integer, format: int64}
+        previous_anchor:
+          type: object
+          description: Present when `previous_round_trip_ns` was sent, even when this boot had no anchor to correct (then `uncertainty_ns` is 0 and `dropped` is false).
+          required: [round_trip_ns, uncertainty_ns, dropped]
+          properties:
+            round_trip_ns: {type: integer, format: int64}
+            uncertainty_ns: {type: integer, format: int64, description: "The previous anchor's uncertainty after correction. It is left uncorrected when `dropped` is true, and is 0 when there was no previous anchor this boot."}
+            dropped: {type: boolean, description: The previous anchor was dropped because `round_trip_ns` was over 1 s.}
+
+    DeviceSnapshot:
+      type: object
+      description: |
+        Dynamic device state. Every group except `meta` may be absent; absent
+        means unknown, not zero. On `state` and `telemetry` events the object is
+        a full snapshot too, so applying any frame is an idempotent replace.
+      required: [meta]
+      properties:
+        meta: {$ref: '#/components/schemas/Meta'}
+        camera: {$ref: '#/components/schemas/Camera'}
+        storage: {$ref: '#/components/schemas/Storage'}
+        recording: {$ref: '#/components/schemas/Recording'}
+        publishing: {$ref: '#/components/schemas/Publishing'}
+        stream: {$ref: '#/components/schemas/Stream'}
+        network: {$ref: '#/components/schemas/Network'}
+        update: {$ref: '#/components/schemas/UpdateNotice'}
+        ble: {$ref: '#/components/schemas/BLEHealth'}
+        thermal: {$ref: '#/components/schemas/Thermal'}
+        power: {$ref: '#/components/schemas/Power'}
+
+    Meta:
+      type: object
+      required: [device_uptime_s, time_synced]
+      properties:
+        boot_id: {type: string}
+        device_uptime_s: {type: number}
+        time_synced: {type: boolean, description: A phone time anchor exists this boot. Recording start still needs one under 30 s old.}
+
+    Camera:
+      type: object
+      required: [state]
+      properties:
+        state: {type: string, enum: [absent, detected, ready], description: 'USB camera presence. While recording the camera node is busy and can read `absent`; trust `recording.state` then.'}
+        device_path: {type: string}
+        uptime_s: {type: number, description: Seconds the daemon has seen the camera present.}
+
+    Storage:
+      type: object
+      required: [record_target, volumes]
+      properties:
+        record_target: {type: string, description: Recording directory on the card.}
+        volumes:
+          type: array
+          description: The recording volume (one entry on the A4).
+          items: {$ref: '#/components/schemas/Volume'}
+        sd_card: {$ref: '#/components/schemas/SDCardIdentity'}
+
+    Volume:
+      type: object
+      required: [mountpoint, mounted, total_bytes, free_bytes, used_bytes, used_pct]
+      properties:
+        mountpoint: {type: string}
+        mounted: {type: boolean}
+        filesystem: {type: string, description: 'Kernel filesystem name of the mounted card (`exfat`, `vfat`, ...). `vfat`/`msdos` refuse recording with `sd_unsupported_filesystem`.', examples: [exfat]}
+        uptime_s: {type: number, description: Seconds the daemon has seen it mounted.}
+        total_bytes: {type: integer, format: int64}
+        free_bytes: {type: integer, format: int64}
+        used_bytes: {type: integer, format: int64}
+        used_pct: {type: number}
+
+    SDCardIdentity:
+      type: object
+      description: The mounted card's own identity from its CID register. Absent when no card is mounted or the CID is unreadable.
+      required: [cid]
+      properties:
+        cid: {type: string}
+        manfid: {type: string}
+        oemid: {type: string}
+        name: {type: string}
+        serial: {type: string}
+        date: {type: string}
+        hwrev: {type: string}
+        fwrev: {type: string}
+        size_bytes: {type: integer, format: int64}
+
+    Recording:
+      type: object
+      required: [state, available, segment_seconds, segments_on_disk]
+      properties:
+        state:
+          type: string
+          enum: [idle, starting, recording, stopping]
+          description: Recorder state. `stopping` refuses a new start (`recorder_stopping`).
+        available: {type: boolean, description: The recorder service exists and can load. Not a can-start-now flag; start preconditions surface as 412s.}
+        segment_seconds: {type: integer, description: Segment length (120).}
+        segments_on_disk: {type: integer, description: Video files on the card across sessions.}
+        source: {type: string, enum: [app, reconciled], deprecated: true, description: "Reserved: declared by the firmware but never set, so it does not appear on 1.3.7. Who caused a `state` event is the frame-level `source` (`data.source`), not this field."}
+        error_code:
+          type: string
+          enum: [unit_failed, storage_parked]
+          description: '`unit_failed`: the recorder exited with an error (state reads `idle`; the next start clears it). `storage_parked`: the recorder refuses to record for lack of card space (see `halt_reason`). Free up space on the card, then send a start again.'
+        error_msg: {type: string}
+        session_id: {type: string, description: Session being recorded.}
+        uptime_s: {type: number, description: Seconds since this session began.}
+        gst_restarts: {type: integer, description: Mid-recording pipeline restarts; each one splits the capture into a new session (an `error` event `recording_interrupted` follows each rise the A4 sees; from build 40 not for a count already raised when the A4's daemon starts).}
+        last_error: {type: string}
+        halt_reason: {type: string, enum: [sd_budget], description: Set while the recorder is parked for lack of card space.}
+        stop_reason: {type: string, enum: [max_duration], description: Why the recorder ended the last session on its own (duration cap). Not an error; clears at the next start.}
+
+    Publishing:
+      type: object
+      description: Stop-time publish progress. Staged layout only; never present for live-layout sessions (they have no publish step).
+      required: [session_id, phase, percent]
+      properties:
+        session_id: {type: string}
+        phase: {type: string, enum: [preparing, loading, fitting, converting, finalizing]}
+        percent: {type: number}
+
+    Stream:
+      type: object
+      required: [state, available, port]
+      properties:
+        state: {type: string, enum: [idle, starting, streaming, error]}
+        available: {type: boolean, description: 'The camera module is present, or a preview is already streaming. Not a promise that a preview opens now: `GET /v1/preview` can still answer `412 sd_absent`.'}
+        port: {type: integer, description: The API port (preview shares it).}
+
+    Network:
+      type: object
+      properties:
+        station: {$ref: '#/components/schemas/StationStatus'}
+        ap: {$ref: '#/components/schemas/AccessPoint'}
+
+    StationStatus:
+      type: object
+      required: [state]
+      properties:
+        state: {type: string, enum: [connected, connecting, disconnected]}
+        ssid: {type: string}
+        rssi_dbm: {type: integer}
+        channel: {type: integer}
+        has_internet: {type: boolean}
+
+    AccessPoint:
+      type: object
+      required: [ssid, channel, width_mhz]
+      properties:
+        ssid: {type: string, examples: [SAI4-3f9a1c27]}
+        channel: {type: integer}
+        width_mhz: {type: integer}
+
+    UpdateNotice:
+      type: object
+      description: Present only after a firmware update was applied this boot. Recording start is refused (`reboot_required`) until the device reboots.
+      required: [reboot_required]
+      properties:
+        reboot_required: {type: boolean, description: Always true.}
+        previous_version: {type: string}
+        installed_version: {type: string}
+
+    BLEHealth:
+      type: object
+      x-stability: diagnostic
+      description: |
+        BLE subsystem health. Public, and part of `GET /v1/status`. `state` and
+        `registered` are stable. The counters (since boot) are diagnostic:
+        read and display them, but do not build behaviour on their exact
+        meaning, which may change between builds.
+      required: [state, registered, last_probe_ok_ago_s, probe_failures, recoveries, info_reads, commands, auth_failures, ap_ensures, advert_updates, connected_peers, ghost_reaps, advert_rearms, hci_transport_errors, hci_force_disconnects, chip_faults]
+      properties:
+        state: {type: string, enum: [starting, advertising, recovering, degraded]}
+        registered: {type: boolean}
+        last_probe_ok_ago_s: {type: integer, format: int64, description: -1 when never.}
+        probe_failures: {type: integer}
+        recoveries: {type: integer}
+        last_recovery: {type: string}
+        info_reads: {type: integer}
+        commands: {type: integer}
+        auth_failures: {type: integer}
+        ap_ensures: {type: integer}
+        advert_updates: {type: integer}
+        connected_peers: {type: integer}
+        ghost_reaps: {type: integer}
+        advert_rearms: {type: integer}
+        hci_transport_errors: {type: integer}
+        hci_force_disconnects: {type: integer}
+        chip_faults: {type: integer}
+
+    Thermal:
+      type: object
+      required: [zones, max_c, throttled, sampled_uptime_s]
+      properties:
+        zones:
+          type: array
+          items:
+            type: object
+            required: [name, temp_c]
+            properties:
+              name: {type: string}
+              type: {type: string}
+              temp_c: {type: number}
+        max_c: {type: number, description: Hottest zone now.}
+        session_max_c: {type: number, description: Hottest reading since the current recording began; absent while idle.}
+        throttled: {type: boolean, description: A kernel cooling device is engaged.}
+        sampled_uptime_s: {type: number}
+
+    Power:
+      type: object
+      required: [vin_mv, vin_min_mv, vin_mean_mv, undervoltage, undervoltage_events]
+      properties:
+        vin_mv: {type: integer, description: "USB-C input rail, millivolts."}
+        vin_min_mv: {type: integer}
+        vin_mean_mv: {type: integer}
+        undervoltage: {type: boolean}
+        undervoltage_events: {type: integer, description: Episodes since the daemon started.}
+
+    StaticSnapshot:
+      type: object
+      required: [device_id, firmware_version, capabilities]
+      properties:
+        device_id: {type: string}
+        factory_uuid: {type: string, minLength: 16, maxLength: 16, pattern: '^[A-Za-z0-9._-]{16}$', description: 'Production-line id: exactly 16 characters from A-Z, a-z, 0-9, `.`, `_`, `-`. Informational. Absent until set at the factory.'}
+        firmware_version: {type: string}
+        firmware_number: {$ref: '#/components/schemas/FirmwareNumber'}
+        capabilities:
+          type: array
+          description: The capability set the device grants at pairing (fixed; not the calling token's).
+          items: {$ref: '#/components/schemas/Capability'}
+
+    DeviceLog:
+      type: object
+      required: [lines]
+      properties:
+        lines: {type: array, items: {type: string}}
+
+    StorageBreakdown:
+      type: object
+      required: [mountpoint, total_bytes, free_bytes, used_bytes, unaccounted_bytes, entries, scan_seconds, cached_age_s]
+      properties:
+        mountpoint: {type: string}
+        total_bytes: {type: integer, format: int64}
+        free_bytes: {type: integer, format: int64}
+        used_bytes: {type: integer, format: int64}
+        unaccounted_bytes: {type: integer, format: int64, description: Used space no entry explains.}
+        entries:
+          type: [array, 'null']
+          description: Largest first. Null when no card is mounted (build 40 and later), or when the card's top level is empty or unreadable.
+          items:
+            type: object
+            required: [name, bytes, known]
+            properties:
+              name: {type: string}
+              bytes: {type: integer, format: int64}
+              known: {type: boolean, description: An entry the device itself writes.}
+        scan_seconds: {type: number}
+        cached_age_s: {type: number, description: "Seconds since this result was computed: 0 on a fresh scan, under 60 when cached."}
+
+    FloatRange:
+      type: object
+      required: [min, max]
+      properties:
+        min: {type: number}
+        max: {type: number}
+
+    Settings:
+      type: object
+      required: [anti_flicker_hz, video_bitrate_mbps, pwm_mitigation, ae_pinned, ae_target_luma, ae_deadband, ae_damping, ae_full_jump_ratio, ae_full_jump_rest_s, ae_apply_latency_s, ae_min_actuation_gap_s, ae_hold_reapply_s, ae_highlight_trim, accepted]
+      properties:
+        anti_flicker_hz: {type: integer, enum: [50, 60], description: Mains frequency for exposure. Default 50.}
+        video_bitrate_mbps: {type: integer, minimum: 2, maximum: 10, description: Per-eye H.265 bitrate. Default 5.}
+        pwm_mitigation: {type: boolean, description: PWM-dimmed LED flicker mitigation. Only with anti_flicker_hz 50.}
+        ae_pinned:
+          type: array
+          description: AE knobs set explicitly, in a fixed order; empty when none is pinned. Unlisted knobs track the firmware default.
+          items: {$ref: '#/components/schemas/AEKnob'}
+        ae_target_luma: {type: number, description: 'Default 110; 16-235.'}
+        ae_deadband: {type: number, description: 'Default 4; 0.5-60.'}
+        ae_damping: {type: number, description: 'Default 0.7; 0.05-1.'}
+        ae_full_jump_ratio: {type: number, description: 'Default 2; 1-50.'}
+        ae_full_jump_rest_s: {type: number, description: 'Default 2; 0-60.'}
+        ae_apply_latency_s: {type: number, description: 'Default 0.35; 0-10.'}
+        ae_min_actuation_gap_s: {type: number, description: 'Default 0.35; 0-10.'}
+        ae_hold_reapply_s: {type: number, description: 'Default 2; 0-600. 0 disables the periodic re-assert.'}
+        ae_highlight_trim: {type: number, description: 'Default 0.1; 0-0.9.'}
+        accepted:
+          type: object
+          required: [anti_flicker_hz, video_bitrate_mbps, pwm_mitigation, ae_target_luma, ae_deadband, ae_damping, ae_full_jump_ratio, ae_full_jump_rest_s, ae_apply_latency_s, ae_min_actuation_gap_s, ae_hold_reapply_s, ae_highlight_trim]
+          properties:
+            anti_flicker_hz: {type: array, items: {type: integer}}
+            video_bitrate_mbps:
+              type: object
+              required: [min, max]
+              properties:
+                min: {type: integer}
+                max: {type: integer}
+            pwm_mitigation:
+              type: object
+              required: [values, requires_anti_flicker_hz]
+              properties:
+                values: {type: array, items: {type: boolean}}
+                requires_anti_flicker_hz: {type: integer, const: 50}
+            ae_target_luma: {$ref: '#/components/schemas/FloatRange'}
+            ae_deadband: {$ref: '#/components/schemas/FloatRange'}
+            ae_damping: {$ref: '#/components/schemas/FloatRange'}
+            ae_full_jump_ratio: {$ref: '#/components/schemas/FloatRange'}
+            ae_full_jump_rest_s: {$ref: '#/components/schemas/FloatRange'}
+            ae_apply_latency_s: {$ref: '#/components/schemas/FloatRange'}
+            ae_min_actuation_gap_s: {$ref: '#/components/schemas/FloatRange'}
+            ae_hold_reapply_s: {$ref: '#/components/schemas/FloatRange'}
+            ae_highlight_trim: {$ref: '#/components/schemas/FloatRange'}
+
+    AEKnob:
+      type: string
+      enum: [ae_target_luma, ae_deadband, ae_damping, ae_full_jump_ratio, ae_full_jump_rest_s, ae_apply_latency_s, ae_min_actuation_gap_s, ae_hold_reapply_s, ae_highlight_trim]
+
+    SettingsPatch:
+      type: object
+      description: Every field optional. Unknown fields are ignored.
+      properties:
+        anti_flicker_hz: {type: integer, enum: [50, 60]}
+        video_bitrate_mbps: {type: integer, minimum: 2, maximum: 10}
+        pwm_mitigation: {type: boolean}
+        ae_target_luma: {type: number, minimum: 16, maximum: 235}
+        ae_deadband: {type: number, minimum: 0.5, maximum: 60}
+        ae_damping: {type: number, minimum: 0.05, maximum: 1}
+        ae_full_jump_ratio: {type: number, minimum: 1, maximum: 50}
+        ae_full_jump_rest_s: {type: number, minimum: 0, maximum: 60}
+        ae_apply_latency_s: {type: number, minimum: 0, maximum: 10}
+        ae_min_actuation_gap_s: {type: number, minimum: 0, maximum: 10}
+        ae_hold_reapply_s: {type: number, minimum: 0, maximum: 600}
+        ae_highlight_trim: {type: number, minimum: 0, maximum: 0.9}
+        ae_reset:
+          type: array
+          description: Knobs to unpin back to the firmware default. A knob may not also be set in the same request.
+          items: {$ref: '#/components/schemas/AEKnob'}
+
+    WiFiScan:
+      type: object
+      x-internal: true
+      required: [networks, scanned_uptime_s]
+      properties:
+        networks:
+          type: array
+          items: {$ref: '#/components/schemas/WiFiNetwork'}
+        scanned_uptime_s: {type: number, description: Device uptime when the scan finished.}
+
+    WiFiNetwork:
+      type: object
+      x-internal: true
+      required: [ssid, rssi_dbm, channel, band, security, saved]
+      properties:
+        ssid: {type: string}
+        rssi_dbm: {type: integer}
+        channel: {type: integer}
+        band: {type: string, enum: ['2.4', '5']}
+        security: {type: string, enum: [open, wpa2, wpa3]}
+        saved: {type: boolean}
+
+    WiFiState:
+      type: object
+      x-internal: true
+      required: [saved, station, ap]
+      properties:
+        saved: {type: array, items: {type: string}, description: Saved station SSIDs.}
+        station: {$ref: '#/components/schemas/StationStatus'}
+        ap: {$ref: '#/components/schemas/AccessPoint'}
+
+    WiFiJoinRequest:
+      type: object
+      x-internal: true
+      required: [ssid, psk]
+      properties:
+        ssid: {type: string, minLength: 1, maxLength: 32, description: '1-32 bytes in UTF-8. The device counts bytes, so a 32-character SSID with non-ASCII characters is refused (422).'}
+        psk: {type: string, minLength: 8, maxLength: 63}
+
+    ScreenerMoments:
+      type: object
+      required: [moments]
+      properties:
+        moments:
+          type: array
+          items: {$ref: '#/components/schemas/ScreenerMoment'}
+
+    ScreenerMoment:
+      type: object
+      required: [id, problems, width, height]
+      properties:
+        id: {type: string, pattern: '^[0-9a-f]{8}-[0-9]{1,20}$'}
+        age_ms: {type: integer, format: int64, description: "How long ago it was taken, by the device's monotonic clock. Date it from the phone's own clock. Absent when the device clock could not be read."}
+        problems:
+          type: array
+          description: The screener rules that fired.
+          items: {$ref: '#/components/schemas/ScreenerProblem'}
+        hands: {type: number, minimum: 0, maximum: 1, description: The hand model's score for this frame (absent when the model is off).}
+        width: {type: integer}
+        height: {type: integer}
+
+    ScreenerProblem:
+      type: string
+      description: |
+        `off_head` the A4 has stayed still (gyro), hands or not; `static` the
+        picture does not change; `covered` the lens is covered; `hands_out` no
+        hands in view; `dark`; `blur`. Treat unknown values as a generic problem.
+      enum: [off_head, static, covered, hands_out, dark, blur]
+
+    RecordingCommandResult:
+      type: object
+      required: [changed, state]
+      properties:
+        changed: {type: boolean, description: 'This call started or stopped the recorder. A stop sent while one is already tearing down also reads `true`.'}
+        state:
+          type: string
+          enum: [idle, starting, recording, stopping]
+          description: '`starting` (start, changed) or `stopping` (stop, changed); otherwise the current state.'
+
+    BundleReceipt:
+      type: object
+      required: [sha256, size]
+      properties:
+        sha256: {$ref: '#/components/schemas/Sha256'}
+        size: {type: integer, format: int64}
+
+    UpdateResult:
+      type: object
+      required: [device_id, hostname, status, bundle_sha256, bundle_version, previous_version, installed_version, error, updater_version, uptime_seconds, wallclock]
+      properties:
+        device_id: {type: string}
+        factory_uuid: {type: string}
+        hostname: {type: string}
+        status:
+          type: string
+          description: |
+            `success`; or a failure:
+            `multiple_bundles`, `missing_signature`, `signature_invalid`,
+            `manifest_invalid`, `extract_failed`, `ingest_failed`,
+            `install_failed`. The same struct is the update card's receipt
+            (`upgrade/results/<device_id>.json`), which can also say
+            `already_current` (the device already runs this build number;
+            nothing installed) or `card_older` (card older than the running
+            build; never installed). Those two are card-only and never
+            returned by `GET /v1/update/last-result`.
+          enum: [success, already_current, card_older, multiple_bundles, missing_signature, signature_invalid, manifest_invalid, extract_failed, ingest_failed, install_failed]
+        bundle_sha256: {type: string}
+        bundle_version: {type: string, description: "Empty when the attempt stopped before the bundle's manifest was read (for example `signature_invalid`)."}
+        previous_version: {type: string}
+        installed_version: {type: string, description: "The version the device runs after this attempt, read back from disk. After `install_failed` it can already be the bundle's version: there is no rollback."}
+        bundle_number: {$ref: '#/components/schemas/FirmwareNumber'}
+        previous_number: {$ref: '#/components/schemas/FirmwareNumber'}
+        installed_number: {$ref: '#/components/schemas/FirmwareNumber'}
+        error: {type: string, description: Empty on success.}
+        attempts: {type: integer, description: "How many times this bundle's install has concluded on this device, this one included."}
+        confirmed: {type: boolean, description: "Card receipt only (never on `GET /v1/update/last-result`): the device booted with the update card in while already running the card's build; proof the install took."}
+        bundle_received_utc: {type: string, format: date-time, description: "When an API-pushed bundle arrived, from a phone time anchor. Absent for an update card or when no `POST /v1/time` was sent that boot. The only trustworthy date in the result."}
+        updater_version: {type: string}
+        uptime_seconds: {type: number, description: Device uptime at the verdict; the honest time reference.}
+        wallclock: {type: string, description: Device wall clock (untrusted; informational).}
+
+    RecordingsList:
+      type: object
+      required: [recordings]
+      properties:
+        recordings:
+          type: array
+          items: {$ref: '#/components/schemas/Session'}
+
+    Session:
+      type: object
+      required: [id, segment_count, total_bytes, state]
+      properties:
+        id: {type: string}
+        segment_count: {type: integer, description: 'Live layout: segments listed in its manifest. Staged: offloadable segments (sealed pairs while recording).'}
+        total_bytes: {type: integer, format: int64, description: Bytes the session occupies (what a discard reclaims).}
+        state:
+          type: string
+          enum: [ready, incomplete]
+          description: |
+            `ready`: complete. For a staged session this means offloadable by
+            phone; a live-layout session is also meant to be `ready` once ended
+            but is card only (`409 card_only` on its manifest). Before build 37 a
+            live session with segments lists as `incomplete` instead (see
+            "Fixed in 1.3.7").
+            `incomplete`: not complete; `reason` says why and `retryable` says
+            whether waiting helps.
+        reason:
+          type: string
+          description: |
+            Human-readable; present on `incomplete`. Known forms:
+            `recording in progress; N segments on the card` (live layout, recording),
+            `recording in progress; N segments offerable` (staged, recording; before build 37
+            also a live session with segments, always with N = 0),
+            `recording ended without a stop; recovery pending` (before build 37 also every
+            ended live session with segments, permanently),
+            `recovered; publication pending`,
+            `publication failed: <publisher reason>`,
+            `session has no publishable segments`,
+            `session is still recording; retry shortly` (1.1.x card).
+        retryable: {type: boolean, description: On `incomplete` only. true while the device is still working on it; false once it can never complete (discard it).}
+        utc_fit: {$ref: '#/components/schemas/UTCFit'}
+
+    UTCFit:
+      type: object
+      description: |
+        On `ready` sessions and published manifests: whether the session's
+        timestamps are UTC. Read it before trusting timestamps.
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, failed, none]
+          description: |
+            `ok`: dated from a phone time anchor (live layout: the UTC fit
+            itself happens in the cloud from the uploaded anchors). `failed`
+            (staged only): anchored, but the stop-time fit failed; timestamps
+            are device-clock. `none`: recorded without a usable phone anchor;
+            device-clock timestamps.
+        reason:
+          type: string
+          description: |
+            On `failed`/`none`. Live layout: `no_phone_time_anchors` or
+            `stale_phone_time_anchors`. Staged: the publisher's own text, or
+            `recorded without phone time anchors`.
+
+    Artifact:
+      type: object
+      required: [name, size_bytes, sha256]
+      properties:
+        name: {type: string}
+        size_bytes: {type: integer, format: int64}
+        sha256: {$ref: '#/components/schemas/Sha256'}
+        delivered:
+          type: boolean
+          description: Staged layout only, on `video_left`/`video_right`. The video was pulled and acked while recording; its bytes are gone and its route is `404`.
+
+    Segment:
+      type: object
+      required: [index]
+      description: |
+        One segment. 1.3.x two-eye segments carry `video_left`, `video_right`,
+        `imu`, `frames` (partial manifests: video only). `video` (single
+        panorama) and `mcap` appear only on cards from older firmware.
+      properties:
+        index: {type: integer}
+        video_left: {$ref: '#/components/schemas/Artifact'}
+        video_right: {$ref: '#/components/schemas/Artifact'}
+        imu: {$ref: '#/components/schemas/Artifact'}
+        frames: {$ref: '#/components/schemas/Artifact'}
+        video:
+          $ref: '#/components/schemas/Artifact'
+          deprecated: true
+        mcap:
+          $ref: '#/components/schemas/Artifact'
+          deprecated: true
+
+    SDCard:
+      type: object
+      required: [cid]
+      properties:
+        cid: {type: string}
+        manfid: {type: string}
+        oemid: {type: string}
+        name: {type: string}
+        serial: {type: string}
+        date: {type: string}
+        hwrev: {type: string}
+        fwrev: {type: string}
+        size_bytes: {type: integer, format: int64}
+
+    RecordingManifest:
+      type: object
+      description: Offload manifest of a staged-layout session (live-layout sessions answer `409 card_only`).
+      required: [version, state, session_id, device_id, factory_uuid, camera_firmware_version, nanopi_firmware_version, recovered, dropped_segment_indices, utc_accuracy_ns, absolute_uvc_latency_calibrated, imu_time_offset_ns, segments]
+      properties:
+        version: {type: integer, description: 2 for 1.3.x two-eye sessions (1 on old single-panorama cards).}
+        state: {type: string, enum: [published, recording], description: '`recording` = partial manifest of a session still recording.'}
+        session_id: {type: string}
+        device_id: {type: string, description: Empty on partial manifests.}
+        factory_uuid: {type: string, description: Empty on partial manifests.}
+        camera_firmware_version: {type: string}
+        nanopi_firmware_version: {type: string}
+        recovered: {type: boolean, description: Published by boot recovery after a crash or power cut.}
+        dropped_segment_indices: {type: [array, 'null'], items: {type: integer}}
+        utc_accuracy_ns: {type: integer, format: int64, description: 'The start anchor''s uncertainty plus the worst residual of the sensor-to-device clock fit. Not a strict bound: it assumes the device clock does not drift after the anchor, so rows late in a long session can be off by more. 0 when not UTC.'}
+        absolute_uvc_latency_calibrated: {type: boolean}
+        imu_time_offset_ns: {type: integer, format: int64, description: Correction already applied to the IMU CSV's timestamps.}
+        standalone: {type: boolean, description: Device-clock timestamps. Set with timestamp_semantics.}
+        timestamp_semantics: {type: string, const: device_monotonic_nanoseconds}
+        utc_fit: {$ref: '#/components/schemas/UTCFit'}
+        video_bitrate_mbps: {type: integer, description: Per-eye bitrate it was captured at.}
+        capture_profile: {type: integer, const: 2}
+        audio:
+          $ref: '#/components/schemas/Artifact'
+          deprecated: true
+          description: PCM sidecar; absent in 1.3.x defaults.
+        capture_health: {type: string, enum: [pass, fail], description: Capture-time verdict; absent means unknown.}
+        sd_card: {$ref: '#/components/schemas/SDCard'}
+        sd_writes: {type: object, additionalProperties: true, description: "Card write summary (fsync times, video bytes, dropped frames). Free-form."}
+        artifacts_retired:
+          type: boolean
+          deprecated: true
+          description: MCAP-only session from 1.1.x firmware.
+        segments:
+          type: array
+          items: {$ref: '#/components/schemas/Segment'}
+
+    AckResponse:
+      type: object
+      required: [acked]
+      properties:
+        acked: {type: boolean, description: Always true.}
+
+    LogName:
+      type: string
+      description: The only names a session's log directory holds.
+      enum:
+        - uvc.log
+        - wifi.log
+        - device.log
+        - health.jsonl
+        - capture-health.json
+        - clock-model.json
+        - start-time-anchors.json
+        - live-time-anchors.json
+        - end-time-anchors.json
+        - user_metadata.json
+        - sd-writes.jsonl
+
+    LogFile:
+      type: object
+      required: [name, size_bytes, sha256]
+      properties:
+        name: {$ref: '#/components/schemas/LogName'}
+        size_bytes: {type: integer, format: int64}
+        sha256: {$ref: '#/components/schemas/Sha256'}
+
+    LogsList:
+      type: object
+      required: [id, logs]
+      properties:
+        id: {type: string}
+        logs:
+          type: [array, 'null']
+          items: {$ref: '#/components/schemas/LogFile'}
+
+    EventEnvelope:
+      type: object
+      description: One SSE frame. See events.md.
+      required: [v, seq, ts, data]
+      properties:
+        v: {type: integer, const: 1}
+        seq: {type: integer, minimum: 1, description: Per connection; the first frame is 1.}
+        ts: {type: number, description: "Device wall clock, Unix seconds with milliseconds. Untrusted."}
+        data: {$ref: '#/components/schemas/EventFrame'}
+
+    EventFrame:
+      type: object
+      required: [type]
+      properties:
+        type: {type: string, enum: [snapshot, state, telemetry, segment_ready, session_published, error]}
+        snapshot: {$ref: '#/components/schemas/DeviceSnapshot'}
+        source: {type: string, enum: [app, reconciled]}
+        reason: {type: string}
+        code: {type: string, enum: [recording_interrupted, buffer_warn, buffer_full]}
+        message: {type: string}
+        segment:
+          type: object
+          required: [session, index, video, imu, frames]
+          properties:
+            session: {type: string}
+            index: {type: integer}
+            video: {$ref: '#/components/schemas/EventArtifact'}
+            imu: {$ref: '#/components/schemas/EventArtifact'}
+            frames: {$ref: '#/components/schemas/EventArtifact'}
+        session: {type: string}
+        segment_count: {type: integer}
+
+    EventArtifact:
+      type: object
+      required: [name, size_bytes, sha256]
+      description: Like Artifact, but fields can be empty strings and 0 (see events.md).
+      properties:
+        name: {type: string}
+        size_bytes: {type: integer, format: int64}
+        sha256: {type: string}
+        delivered: {type: boolean}
+
+    BLEDebugSnapshot:
+      type: object
+      x-internal: true
+      required: [now_unix_ns, uptime_ms, health, dropped, events]
+      properties:
+        now_unix_ns: {type: integer, format: int64}
+        uptime_ms: {type: integer, format: int64}
+        health: {$ref: '#/components/schemas/BLEHealth'}
+        dropped: {type: integer, description: Events overwritten since start.}
+        events:
+          type: [array, 'null']
+          items:
+            type: object
+            required: [seq, unix_ns, time, mono_ms, kind]
+            properties:
+              seq: {type: integer}
+              unix_ns: {type: integer, format: int64}
+              time: {type: string}
+              mono_ms: {type: integer, format: int64}
+              kind: {type: string}
+              peer: {type: string}
+              peer_addr: {type: string}
+              fields: {type: object, additionalProperties: true}
+
+  examples:
+    SnapshotRecording:
+      summary: Recording, card mounted, Wi-Fi on
+      value:
+        meta: {boot_id: 7d0c4e2a-5b1f-4a63-8f0e-1c2d3e4f5a6b, device_uptime_s: 1834.2, time_synced: true}
+        camera: {state: ready, device_path: /dev/video0, uptime_s: 1820.5}
+        storage:
+          record_target: /mnt/sdcard/recordings
+          volumes:
+            - {mountpoint: /mnt/sdcard, mounted: true, filesystem: exfat, uptime_s: 1830.1, total_bytes: 255869321216, free_bytes: 230123456512, used_bytes: 25745864704, used_pct: 10.1}
+          sd_card: {cid: 9f544953443235364753b1c2d3e4017a, manfid: '0x00009f', name: SD256, serial: '0xb1c2d3e4', date: 10/2025, size_bytes: 255869321216}
+        recording:
+          state: recording
+          available: true
+          segment_seconds: 120
+          segments_on_disk: 9
+          session_id: s000142_k3m9qa
+          uptime_s: 905
+        stream: {state: idle, available: true, port: 8443}
+        network:
+          station: {state: disconnected}
+          ap: {ssid: SAI4-3f9a1c27, channel: 6, width_mhz: 20}
+        thermal:
+          zones: [{name: soc-thermal, temp_c: 61.2}, {name: gpu-thermal, temp_c: 58.9}]
+          max_c: 61.2
+          session_max_c: 63.0
+          throttled: false
+          sampled_uptime_s: 1830.0
+        power: {vin_mv: 5080, vin_min_mv: 5010, vin_mean_mv: 5062, undervoltage: false, undervoltage_events: 0}
+    SettingsDefault:
+      summary: Factory defaults
+      value:
+        anti_flicker_hz: 50
+        video_bitrate_mbps: 5
+        pwm_mitigation: false
+        ae_pinned: []
+        ae_target_luma: 110
+        ae_deadband: 4
+        ae_damping: 0.7
+        ae_full_jump_ratio: 2
+        ae_full_jump_rest_s: 2
+        ae_apply_latency_s: 0.35
+        ae_min_actuation_gap_s: 0.35
+        ae_hold_reapply_s: 2
+        ae_highlight_trim: 0.1
+        accepted:
+          anti_flicker_hz: [50, 60]
+          video_bitrate_mbps: {min: 2, max: 10}
+          pwm_mitigation: {values: [false, true], requires_anti_flicker_hz: 50}
+          ae_target_luma: {min: 16, max: 235}
+          ae_deadband: {min: 0.5, max: 60}
+          ae_damping: {min: 0.05, max: 1}
+          ae_full_jump_ratio: {min: 1, max: 50}
+          ae_full_jump_rest_s: {min: 0, max: 60}
+          ae_apply_latency_s: {min: 0, max: 10}
+          ae_min_actuation_gap_s: {min: 0, max: 10}
+          ae_hold_reapply_s: {min: 0, max: 600}
+          ae_highlight_trim: {min: 0, max: 0.9}
+    ManifestPublished:
+      summary: Staged session after stop, segment 0 delivered mid-session
+      value:
+        version: 2
+        state: published
+        session_id: s000097_q8w2er
+        device_id: 3f9a1c27-d84e-4b6a-9e0c-5b7d2a1f8e64
+        factory_uuid: 0000020000000001
+        camera_firmware_version: 1.3.7
+        nanopi_firmware_version: 1.3.7
+        recovered: false
+        dropped_segment_indices: []
+        utc_accuracy_ns: 4200000
+        absolute_uvc_latency_calibrated: true
+        imu_time_offset_ns: -5400000
+        utc_fit: {status: ok}
+        video_bitrate_mbps: 5
+        capture_profile: 2
+        capture_health: pass
+        segments:
+          - index: 0
+            video_left: {name: s000097_q8w2er_00000_left.ts, size_bytes: 75112040, sha256: '1111111111111111111111111111111111111111111111111111111111111111', delivered: true}
+            video_right: {name: s000097_q8w2er_00000_right.ts, size_bytes: 74998310, sha256: '2222222222222222222222222222222222222222222222222222222222222222', delivered: true}
+            imu: {name: s000097_q8w2er_00000.csv, size_bytes: 3120044, sha256: '3333333333333333333333333333333333333333333333333333333333333333'}
+            frames: {name: s000097_q8w2er_00000_frames.csv, size_bytes: 210331, sha256: '4444444444444444444444444444444444444444444444444444444444444444'}
+          - index: 1
+            video_left: {name: s000097_q8w2er_00001_left.ts, size_bytes: 75230112, sha256: '5555555555555555555555555555555555555555555555555555555555555555'}
+            video_right: {name: s000097_q8w2er_00001_right.ts, size_bytes: 75012870, sha256: '6666666666666666666666666666666666666666666666666666666666666666'}
+            imu: {name: s000097_q8w2er_00001.csv, size_bytes: 3119802, sha256: '7777777777777777777777777777777777777777777777777777777777777777'}
+            frames: {name: s000097_q8w2er_00001_frames.csv, size_bytes: 210290, sha256: '8888888888888888888888888888888888888888888888888888888888888888'}
+    ManifestPartial:
+      summary: Staged session still recording
+      value:
+        version: 2
+        capture_profile: 2
+        state: recording
+        session_id: s000098_m1n2b3
+        device_id: ''
+        factory_uuid: ''
+        camera_firmware_version: ''
+        nanopi_firmware_version: ''
+        recovered: false
+        dropped_segment_indices: []
+        utc_accuracy_ns: 0
+        absolute_uvc_latency_calibrated: false
+        imu_time_offset_ns: 0
+        segments:
+          - index: 0
+            video_left: {name: s000098_m1n2b3_00000_left.ts, size_bytes: 75112040, sha256: '9999999999999999999999999999999999999999999999999999999999999999'}
+            video_right: {name: s000098_m1n2b3_00000_right.ts, size_bytes: 74998310, sha256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}

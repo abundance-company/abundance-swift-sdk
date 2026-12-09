@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "unauthorized",
+    "message": "bearer token required",
+    "retryable": false
+  }
+}

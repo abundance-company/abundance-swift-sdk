@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "sd_unsupported_filesystem",
+    "message": "The SD card must be formatted exFAT",
+    "retryable": false
+  }
+}

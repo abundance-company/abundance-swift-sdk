@@ -1,0 +1,9 @@
+{
+  "op": "record_start",
+  "state": "ok",
+  "code": 202,
+  "body": {
+    "changed": true,
+    "state": "starting"
+  }
+}

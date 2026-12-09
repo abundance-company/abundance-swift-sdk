@@ -1,0 +1,8 @@
+{
+  "op": "stop_seen",
+  "nonce": "54cee04c42aedd29c8da19c6a6df6cfc",
+  "args": {
+    "seq": 7
+  },
+  "mac": "1b58dd1e7025485ed0d6ed760fd7926572fa13453c964454a3712e5f1ae72595"
+}

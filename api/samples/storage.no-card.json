@@ -1,0 +1,10 @@
+{
+  "mountpoint": "/mnt/sdcard",
+  "total_bytes": 0,
+  "free_bytes": 0,
+  "used_bytes": 0,
+  "unaccounted_bytes": 0,
+  "entries": null,
+  "scan_seconds": 0,
+  "cached_age_s": 0
+}

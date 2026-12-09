@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "validation",
+    "message": "quality must be high or low",
+    "retryable": false
+  }
+}

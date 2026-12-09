@@ -1,0 +1,12 @@
+{
+  "error": {
+    "code": "update_already_attempted",
+    "message": "this exact upgrade bundle was already attempted",
+    "details": {
+      "bundle_sha256": "b9c3ab30129de94c73e5e38f723cbee8d53b69277ffef06b174a3aa9522db7c5",
+      "bundle_version": "1.3.6",
+      "status": "success"
+    },
+    "retryable": false
+  }
+}

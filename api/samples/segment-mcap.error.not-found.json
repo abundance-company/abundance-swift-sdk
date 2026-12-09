@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "not_found",
+    "message": "artifact not part of this session",
+    "retryable": false
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "seq": 9,
+  "ts": 1794400000.25,
+  "data": {
+    "type": "session_published",
+    "session": "s000412_k3f9qa",
+    "segment_count": 2
+  }
+}

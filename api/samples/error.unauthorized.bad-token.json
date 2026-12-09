@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "unauthorized",
+    "message": "invalid or expired token",
+    "retryable": false
+  }
+}

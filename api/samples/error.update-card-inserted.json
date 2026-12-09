@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "update_card_inserted",
+    "message": "an update card is in the slot; put a recording card in",
+    "retryable": false
+  }
+}

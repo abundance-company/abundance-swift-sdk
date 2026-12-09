@@ -1,0 +1,26 @@
+{
+  "mountpoint": "/mnt/sdcard",
+  "total_bytes": 255869321216,
+  "free_bytes": 201334472704,
+  "used_bytes": 54534848512,
+  "unaccounted_bytes": 268435456,
+  "entries": [
+    {
+      "name": "recordings",
+      "bytes": 54265362718,
+      "known": true
+    },
+    {
+      "name": "logs",
+      "bytes": 1762,
+      "known": true
+    },
+    {
+      "name": ".Spotlight-V100",
+      "bytes": 1048576,
+      "known": false
+    }
+  ],
+  "scan_seconds": 2.41,
+  "cached_age_s": 0
+}

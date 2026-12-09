@@ -1,0 +1,21 @@
+{
+  "networks": [
+    {
+      "ssid": "SiteOffice-2G",
+      "rssi_dbm": -49,
+      "channel": 6,
+      "band": "2.4",
+      "security": "wpa2",
+      "saved": false
+    },
+    {
+      "ssid": "SiteOffice",
+      "rssi_dbm": -58,
+      "channel": 36,
+      "band": "5",
+      "security": "wpa2",
+      "saved": false
+    }
+  ],
+  "scanned_uptime_s": 5412.37
+}

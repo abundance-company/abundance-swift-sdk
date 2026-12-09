@@ -1,0 +1,9 @@
+{
+  "op": "time",
+  "nonce": "a9e05d9cf18ec1761050812488ac4754",
+  "args": {
+    "unix_ns": 1794400000000000000,
+    "uncertainty_ns": 8000000
+  },
+  "mac": "2c56295b2efc265d2a9a632efc87cfb4c7a70cb75e203b3cdb085b30bfdcef5a"
+}

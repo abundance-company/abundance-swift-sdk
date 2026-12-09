@@ -1,0 +1,107 @@
+[
+  {
+    "file": "ble.advert.halted-stop-report.json",
+    "source": "ble.AdvertPayload (manufacturer data) + ble.Parse* decoders",
+    "provenance": "encoder",
+    "note": "recorder parked + unconfirmed stop report; anchor_age_min 255 = never, hands_pct 255 = unknown, problem_since 65535 = none"
+  },
+  {
+    "file": "ble.advert.idle-ap-down.json",
+    "source": "ble.AdvertPayload (manufacturer data) + ble.Parse* decoders",
+    "provenance": "encoder",
+    "note": "fresh boot: idle, camera ready, Wi-Fi off, no clock anchor; anchor_age_min 255 = never, hands_pct 255 = unknown, problem_since 65535 = none"
+  },
+  {
+    "file": "ble.advert.idle-ap-up-synced.json",
+    "source": "ble.AdvertPayload (manufacturer data) + ble.Parse* decoders",
+    "provenance": "encoder",
+    "note": "after ap_ensure and POST /v1/time; anchor_age_min 255 = never, hands_pct 255 = unknown, problem_since 65535 = none"
+  },
+  {
+    "file": "ble.advert.recording-screener.json",
+    "source": "ble.AdvertPayload (manufacturer data) + ble.Parse* decoders",
+    "provenance": "encoder",
+    "note": "recording 12 min, screener live: off_head + static + hands_out; anchor_age_min 255 = never, hands_pct 255 = unknown, problem_since 65535 = none"
+  },
+  {
+    "file": "ble.command.ap-ensure.json",
+    "source": "Command characteristic a4b1e011-... write",
+    "provenance": "struct",
+    "note": "mac = hex HMAC-SHA256(secret, \"a4ble-v1|12345678-90ab-4cde-8f01-23456789abcd|211f5ea940db5e343dda291fd9d4d948|ap_ensure\"), secret = test secret Ab12Cd34Ef56Gh78"
+  },
+  {
+    "file": "ble.command.stop-seen.json",
+    "source": "Command characteristic write",
+    "provenance": "struct"
+  },
+  {
+    "file": "ble.command.time.json",
+    "source": "Command characteristic write",
+    "provenance": "struct",
+    "note": "mac covers the exact args bytes: \"a4ble-v1|\u003cdevice_id\u003e|\u003cnonce\u003e|time|\u003cargs\u003e\""
+  },
+  {
+    "file": "ble.info.idle-ap-down.json",
+    "source": "Info characteristic a4b1e010-... read (offset 0)",
+    "provenance": "service",
+    "note": "fresh boot: Wi-Fi off until a signed ap_ensure; nonce is single-use, bound to this connection"
+  },
+  {
+    "file": "ble.info.last-stop.json",
+    "source": "Info characteristic read",
+    "provenance": "service",
+    "note": "a recording ended without a stop from a phone; confirm with signed stop_seen {seq}"
+  },
+  {
+    "file": "ble.info.recorder-halt.json",
+    "source": "Info characteristic read",
+    "provenance": "service",
+    "note": "recorder parked by the card free-space gate"
+  },
+  {
+    "file": "ble.info.recording-screener.json",
+    "source": "Info characteristic read",
+    "provenance": "service",
+    "note": "recording, screener live and flagging off_head"
+  },
+  {
+    "file": "ble.result.ap-ensure.ok.json",
+    "source": "Command characteristic read after the write",
+    "provenance": "service",
+    "note": "psk_enc decrypts (key HMAC-SHA256(secret, \"a4ble-v1|psk-key|\u003cdevice_id\u003e|\u003cnonce\u003e\"), AES-256-GCM, iv = first 12 bytes, aad \"a4ble-v1|\u003cdevice_id\u003e|\u003cnonce\u003e|ap_ensure\") to the session Wi-Fi password \"Fk3SessionPw9Abc7Xyz\" with nonce 211f5ea940db5e343dda291fd9d4d948"
+  },
+  {
+    "file": "ble.result.auth-failed.json",
+    "source": "Command characteristic read after a write with a wrong MAC",
+    "provenance": "service"
+  },
+  {
+    "file": "ble.result.bad-request.json",
+    "source": "Command characteristic read after a malformed write",
+    "provenance": "service"
+  },
+  {
+    "file": "ble.result.record-start.ok.json",
+    "source": "Command characteristic read",
+    "provenance": "service",
+    "note": "body is POST /v1/recording/start's response"
+  },
+  {
+    "file": "ble.result.record-start.refused.json",
+    "source": "Command characteristic read",
+    "provenance": "service",
+    "note": "code/body are the HTTP handler's refusal"
+  },
+  {
+    "file": "ble.result.time.ok.json",
+    "source": "Command characteristic read",
+    "provenance": "service",
+    "note": "body is POST /v1/time's response (bridge stubbed with the HTTP sample body)"
+  },
+  {
+    "file": "ble.vectors.json",
+    "source": "ble.SignedMessage / ComputeMAC / PSKKey / EncryptPSK",
+    "provenance": "encoder",
+    "note": "every row of ble.md's command-MAC table (commands) and psk_enc; checked by tests/ble TestCommandMACVectors and TestPSKEncCrossPlatformVector"
+  }
+]
