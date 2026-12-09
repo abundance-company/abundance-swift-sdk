@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "card_only",
+    "message": "this session is offloaded by card at a hub, not by phone",
+    "retryable": false
+  }
+}

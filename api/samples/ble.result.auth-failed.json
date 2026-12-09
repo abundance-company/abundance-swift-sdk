@@ -1,0 +1,5 @@
+{
+  "op": "ap_ensure",
+  "state": "error",
+  "error": "auth_failed"
+}

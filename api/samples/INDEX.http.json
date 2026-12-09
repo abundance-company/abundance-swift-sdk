@@ -1,0 +1,580 @@
+[
+  {
+    "file": "ack.error.out-of-order.json",
+    "request": "DELETE /v1/recordings/s000412_k3f9qa/segments/1?left_sha256=ff573565bc3dd5f7d78340f4772b2138960119cec1a145f612907818851704cb\u0026right_sha256=60fb43eb7c9a7f5c2384d20f3d2d100b5992ae93d29be390d6b5e8315db3089b\u0026csv_sha256=510d04218667c83edf108d4734a7721871166dacb4678eb78ce92de6309f120d\u0026frames_sha256=4b83aafcccc1d7cbbbf060ce79c8ff304d66c64585465a8f02783715e7ab8575",
+    "status": 409,
+    "provenance": "handler",
+    "note": "segment 0 not acked yet (build 40 and later)"
+  },
+  {
+    "file": "ack.error.sha-mismatch.json",
+    "request": "DELETE /v1/recordings/s000412_k3f9qa/segments/0?left_sha256=00\u0026right_sha256=00\u0026csv_sha256=00\u0026frames_sha256=00",
+    "status": 409,
+    "provenance": "handler"
+  },
+  {
+    "file": "ack.error.validation.json",
+    "request": "DELETE /v1/recordings/s000412_k3f9qa/segments/0",
+    "status": 422,
+    "provenance": "handler",
+    "note": "no hashes"
+  },
+  {
+    "file": "ack.ok.json",
+    "request": "DELETE /v1/recordings/s000412_k3f9qa/segments/0?left_sha256=031ca5928b19979dc122d4c7a4311d86bd2b3229a13cb264d8f765139451719c\u0026right_sha256=83b43a3b8d7cd3408124a198f8290ac383e0848dcdaae4e7c9014a19fd3dfc1d\u0026csv_sha256=510d04218667c83edf108d4734a7721871166dacb4678eb78ce92de6309f120d\u0026frames_sha256=4b83aafcccc1d7cbbbf060ce79c8ff304d66c64585465a8f02783715e7ab8575",
+    "status": 200,
+    "provenance": "handler"
+  },
+  {
+    "file": "audio.error.not-found.json",
+    "request": "GET /v1/recordings/s000412_k3f9qa/audio",
+    "status": 404,
+    "provenance": "handler",
+    "note": "PCM sidecar is off in 1.3; AAC rides in the left .ts"
+  },
+  {
+    "file": "capabilities.ok.json",
+    "request": "GET /v1/capabilities",
+    "status": 200,
+    "provenance": "handler"
+  },
+  {
+    "file": "device-log.error.validation.json",
+    "request": "GET /v1/device-log?n=0",
+    "status": 422,
+    "provenance": "handler"
+  },
+  {
+    "file": "device-log.ok.json",
+    "request": "GET /v1/device-log?n=5",
+    "status": 200,
+    "provenance": "handler",
+    "note": "durable device event log (diagnostic)"
+  },
+  {
+    "file": "device-reboot.accepted.json",
+    "request": "POST /v1/device/reboot",
+    "status": 202,
+    "provenance": "handler"
+  },
+  {
+    "file": "device-reboot.error.recording-active.json",
+    "request": "POST /v1/device/reboot",
+    "status": 409,
+    "provenance": "handler"
+  },
+  {
+    "file": "device-shutdown.accepted.json",
+    "request": "POST /v1/device/shutdown",
+    "status": 202,
+    "provenance": "handler"
+  },
+  {
+    "file": "discard.ok.json",
+    "request": "DELETE /v1/recordings/s000411_d4h6rx",
+    "status": 200,
+    "provenance": "handler"
+  },
+  {
+    "file": "error.camera-absent.json",
+    "request": "POST /v1/recording/start",
+    "status": 412,
+    "provenance": "handler"
+  },
+  {
+    "file": "error.capability-denied.json",
+    "request": "GET /v1/status",
+    "status": 403,
+    "provenance": "handler",
+    "note": "token granted only offload"
+  },
+  {
+    "file": "error.card-only.json",
+    "request": "GET /v1/recordings/s000413_p8m2zt/manifest",
+    "status": 409,
+    "provenance": "handler",
+    "note": "every manifest/segment/artifact read of a live-layout session"
+  },
+  {
+    "file": "error.sd-absent.json",
+    "request": "POST /v1/recording/start",
+    "status": 412,
+    "provenance": "handler"
+  },
+  {
+    "file": "error.sd-unsupported-filesystem.json",
+    "request": "POST /v1/recording/start",
+    "status": 412,
+    "provenance": "handler"
+  },
+  {
+    "file": "error.time-not-synced.json",
+    "request": "POST /v1/recording/start",
+    "status": 412,
+    "provenance": "handler",
+    "note": "newest phone anchor older than 30 s"
+  },
+  {
+    "file": "error.unauthorized.bad-token.json",
+    "request": "GET /v1/status",
+    "status": 401,
+    "provenance": "handler"
+  },
+  {
+    "file": "error.unauthorized.json",
+    "request": "GET /v1/status",
+    "status": 401,
+    "provenance": "handler",
+    "note": "no Authorization header"
+  },
+  {
+    "file": "error.update-card-inserted.json",
+    "request": "POST /v1/recording/start",
+    "status": 412,
+    "provenance": "handler"
+  },
+  {
+    "file": "event.error.buffer-full.json",
+    "request": "GET /v1/events (one `data:` line)",
+    "status": 200,
+    "provenance": "struct",
+    "note": "watcher literal broadcast through the real SSE handler (needs used_pct \u003e= 97 from statfs)"
+  },
+  {
+    "file": "event.error.buffer-warn.json",
+    "request": "GET /v1/events (one `data:` line)",
+    "status": 200,
+    "provenance": "struct",
+    "note": "watcher literal broadcast through the real SSE handler (needs used_pct \u003e= 90 from statfs)"
+  },
+  {
+    "file": "event.error.recording-interrupted.json",
+    "request": "GET /v1/events (one `data:` line)",
+    "status": 200,
+    "provenance": "handler+hostfill",
+    "note": "watcher saw gst_restarts increase. host-filled: meta.boot_id, meta.device_uptime_s (/proc), storage.record_target, volumes[].mountpoint/uptime_s (temp dir on the host), volumes[] total/free/used/used_pct (statfs is a stub off-device), camera.uptime_s, recording.uptime_s (wall-clock since_unix diff)"
+  },
+  {
+    "file": "event.segment-ready.json",
+    "request": "GET /v1/events (one `data:` line)",
+    "status": 200,
+    "provenance": "handler",
+    "note": "staged layout only; never sent for live-layout sessions. For a capture-profile v2 segment video is empty (the watcher fills only the v1 single-video field)"
+  },
+  {
+    "file": "event.session-published.json",
+    "request": "GET /v1/events (one `data:` line)",
+    "status": 200,
+    "provenance": "handler",
+    "note": "staged layout only; never sent for live-layout (1.3 default) sessions"
+  },
+  {
+    "file": "event.snapshot.json",
+    "request": "GET /v1/events (one `data:` line)",
+    "status": 200,
+    "provenance": "handler+hostfill",
+    "note": "first frame on connect (seq 1); same shape as the 20 s heartbeat. host-filled: meta.boot_id, meta.device_uptime_s (/proc), storage.record_target, volumes[].mountpoint/uptime_s (temp dir on the host), volumes[] total/free/used/used_pct (statfs is a stub off-device), camera.uptime_s, recording.uptime_s (wall-clock since_unix diff)"
+  },
+  {
+    "file": "event.state.app.json",
+    "request": "GET /v1/events (one `data:` line)",
+    "status": 200,
+    "provenance": "handler+hostfill",
+    "note": "broadcast by POST /v1/recording/start before it answers. host-filled: meta.boot_id, meta.device_uptime_s (/proc), storage.record_target, volumes[].mountpoint/uptime_s (temp dir on the host), volumes[] total/free/used/used_pct (statfs is a stub off-device), camera.uptime_s, recording.uptime_s (wall-clock since_unix diff)"
+  },
+  {
+    "file": "event.state.reconciled.json",
+    "request": "GET /v1/events (one `data:` line)",
+    "status": 200,
+    "provenance": "handler+hostfill",
+    "note": "watcher saw camera/recording/stream state change. host-filled: meta.boot_id, meta.device_uptime_s (/proc), storage.record_target, volumes[].mountpoint/uptime_s (temp dir on the host), volumes[] total/free/used/used_pct (statfs is a stub off-device), camera.uptime_s, recording.uptime_s (wall-clock since_unix diff)"
+  },
+  {
+    "file": "event.telemetry.publishing.json",
+    "request": "GET /v1/events (one `data:` line)",
+    "status": 200,
+    "provenance": "handler+hostfill",
+    "note": "staged layout only: publish progress; never sent for live-layout sessions. host-filled: meta.boot_id, meta.device_uptime_s (/proc), storage.record_target, volumes[].mountpoint/uptime_s (temp dir on the host), volumes[] total/free/used/used_pct (statfs is a stub off-device), camera.uptime_s, recording.uptime_s (wall-clock since_unix diff)"
+  },
+  {
+    "file": "health.ok.json",
+    "request": "GET /v1/health",
+    "status": 200,
+    "provenance": "handler"
+  },
+  {
+    "file": "logs.list.json",
+    "request": "GET /v1/recordings/s000412_k3f9qa/logs",
+    "status": 200,
+    "provenance": "handler"
+  },
+  {
+    "file": "manifest.error.card-only.recorder-shaped-live.json",
+    "request": "GET /v1/recordings/s000413_p8m2zt/manifest",
+    "status": 409,
+    "provenance": "handler",
+    "note": "live manifests as the recorder writes them (per-segment integer \"frames\"); live sessions offload from the card"
+  },
+  {
+    "file": "manifest.error.not-found.json",
+    "request": "GET /v1/recordings/s000999_zzzzzz/manifest",
+    "status": 404,
+    "provenance": "handler"
+  },
+  {
+    "file": "manifest.error.validation.json",
+    "request": "GET /v1/recordings/not-a-session/manifest",
+    "status": 422,
+    "provenance": "handler"
+  },
+  {
+    "file": "manifest.staged.json",
+    "request": "GET /v1/recordings/s000412_k3f9qa/manifest",
+    "status": 200,
+    "provenance": "handler",
+    "note": "SESSION_LAYOUT=staged only"
+  },
+  {
+    "file": "pair.error.validation.json",
+    "request": "POST /v1/pair",
+    "status": 422,
+    "provenance": "handler"
+  },
+  {
+    "file": "pair.ok.json",
+    "request": "POST /v1/pair {\"client_id\":\"9e1c0a52-31f4-4c2b-8d7e-5a6b7c8d9e0f\",\"client_name\":\"Pixel 8 (Field)\"}",
+    "status": 200,
+    "provenance": "handler"
+  },
+  {
+    "file": "preview.error.validation.json",
+    "request": "GET /v1/preview?quality=ultra",
+    "status": 422,
+    "provenance": "handler"
+  },
+  {
+    "file": "recording-start.accepted.json",
+    "request": "POST /v1/recording/start",
+    "status": 202,
+    "provenance": "handler",
+    "note": "202: start enqueued"
+  },
+  {
+    "file": "recording-start.already-recording.json",
+    "request": "POST /v1/recording/start",
+    "status": 200,
+    "provenance": "handler",
+    "note": "200: nothing changed, current state echoed"
+  },
+  {
+    "file": "recording-start.error.reboot-required.json",
+    "request": "POST /v1/recording/start",
+    "status": 412,
+    "provenance": "handler"
+  },
+  {
+    "file": "recording-start.error.recorder-stopping.json",
+    "request": "POST /v1/recording/start",
+    "status": 409,
+    "provenance": "handler"
+  },
+  {
+    "file": "recording-stop.accepted.json",
+    "request": "POST /v1/recording/stop",
+    "status": 202,
+    "provenance": "handler",
+    "note": "202: stop enqueued; state is the transitional 'stopping'"
+  },
+  {
+    "file": "recording-stop.idle.json",
+    "request": "POST /v1/recording/stop",
+    "status": 200,
+    "provenance": "handler",
+    "note": "200: nothing was recording, current state echoed"
+  },
+  {
+    "file": "recordings.list.json",
+    "request": "GET /v1/recordings",
+    "status": 200,
+    "provenance": "handler",
+    "note": "s000412_k3f9qa staged (phone-offloadable), s000413_p8m2zt + s000411_d4h6rx live ended (card_only), s000414_w5c7nb live being recorded"
+  },
+  {
+    "file": "recordings.list.recorder-shaped-live.json",
+    "request": "GET /v1/recordings",
+    "status": 200,
+    "provenance": "handler",
+    "note": "live manifests as the recorder writes them (per-segment integer \"frames\")"
+  },
+  {
+    "file": "screener-moment.error.not-found.json",
+    "request": "GET /v1/screener/moments/5e0c71a2-1",
+    "status": 404,
+    "provenance": "handler"
+  },
+  {
+    "file": "screener-moment.ok.jpg",
+    "request": "GET /v1/screener/moments/5e0c71a2-5409870000000",
+    "status": 200,
+    "provenance": "handler",
+    "note": "Content-Type: image/jpeg; synthetic gradient pixels"
+  },
+  {
+    "file": "screener-moments.empty.json",
+    "request": "GET /v1/screener/moments",
+    "status": 200,
+    "provenance": "handler"
+  },
+  {
+    "file": "screener-moments.list.json",
+    "request": "GET /v1/screener/moments",
+    "status": 200,
+    "provenance": "handler"
+  },
+  {
+    "file": "sd-eject.ok.json",
+    "request": "POST /v1/sd/eject",
+    "status": 200,
+    "provenance": "handler"
+  },
+  {
+    "file": "segment-mcap.error.not-found.json",
+    "request": "GET /v1/recordings/s000412_k3f9qa/segments/0/mcap",
+    "status": 404,
+    "provenance": "handler",
+    "note": "1.3 builds no MCAPs"
+  },
+  {
+    "file": "segment-video.error.card-only.json",
+    "request": "GET /v1/recordings/s000413_p8m2zt/segments/0/video/left",
+    "status": 409,
+    "provenance": "handler"
+  },
+  {
+    "file": "segment.error.dual-stream.json",
+    "request": "GET /v1/recordings/s000412_k3f9qa/segments/0",
+    "status": 409,
+    "provenance": "handler",
+    "note": "v1 single-video route on a capture-profile v2 segment"
+  },
+  {
+    "file": "settings.error.validation.json",
+    "request": "PUT /v1/settings",
+    "status": 422,
+    "provenance": "handler"
+  },
+  {
+    "file": "settings.get.json",
+    "request": "GET /v1/settings",
+    "status": 200,
+    "provenance": "handler",
+    "note": "firmware defaults"
+  },
+  {
+    "file": "settings.put.error.recording-active.json",
+    "request": "PUT /v1/settings",
+    "status": 409,
+    "provenance": "handler"
+  },
+  {
+    "file": "settings.put.json",
+    "request": "PUT /v1/settings",
+    "status": 200,
+    "provenance": "handler",
+    "note": "request {\"anti_flicker_hz\":60,\"video_bitrate_mbps\":8}"
+  },
+  {
+    "file": "status.idle.json",
+    "request": "GET /v1/status",
+    "status": 200,
+    "provenance": "handler+hostfill",
+    "note": "host-filled: meta.boot_id, meta.device_uptime_s (/proc), storage.record_target, volumes[].mountpoint/uptime_s (temp dir on the host), volumes[] total/free/used/used_pct (statfs is a stub off-device), camera.uptime_s, recording.uptime_s (wall-clock since_unix diff)"
+  },
+  {
+    "file": "status.idle.no-card.json",
+    "request": "GET /v1/status",
+    "status": 200,
+    "provenance": "handler+hostfill",
+    "note": "host-filled: meta.boot_id, meta.device_uptime_s (/proc), storage.record_target, volumes[].mountpoint/uptime_s (temp dir on the host), volumes[] total/free/used/used_pct (statfs is a stub off-device), camera.uptime_s, recording.uptime_s (wall-clock since_unix diff)"
+  },
+  {
+    "file": "status.idle.parked-sd-budget.json",
+    "request": "GET /v1/status",
+    "status": 200,
+    "provenance": "handler+hostfill",
+    "note": "host-filled: meta.boot_id, meta.device_uptime_s (/proc), storage.record_target, volumes[].mountpoint/uptime_s (temp dir on the host), volumes[] total/free/used/used_pct (statfs is a stub off-device), camera.uptime_s, recording.uptime_s (wall-clock since_unix diff)"
+  },
+  {
+    "file": "status.idle.reboot-required.json",
+    "request": "GET /v1/status",
+    "status": 200,
+    "provenance": "handler+hostfill",
+    "note": "host-filled: meta.boot_id, meta.device_uptime_s (/proc), storage.record_target, volumes[].mountpoint/uptime_s (temp dir on the host), volumes[] total/free/used/used_pct (statfs is a stub off-device), camera.uptime_s, recording.uptime_s (wall-clock since_unix diff)"
+  },
+  {
+    "file": "status.idle.stop-reason-max-duration.json",
+    "request": "GET /v1/status",
+    "status": 200,
+    "provenance": "handler+hostfill",
+    "note": "host-filled: meta.boot_id, meta.device_uptime_s (/proc), storage.record_target, volumes[].mountpoint/uptime_s (temp dir on the host), volumes[] total/free/used/used_pct (statfs is a stub off-device), camera.uptime_s, recording.uptime_s (wall-clock since_unix diff)"
+  },
+  {
+    "file": "status.idle.unit-failed.json",
+    "request": "GET /v1/status",
+    "status": 200,
+    "provenance": "handler+hostfill",
+    "note": "host-filled: meta.boot_id, meta.device_uptime_s (/proc), storage.record_target, volumes[].mountpoint/uptime_s (temp dir on the host), volumes[] total/free/used/used_pct (statfs is a stub off-device), camera.uptime_s, recording.uptime_s (wall-clock since_unix diff)"
+  },
+  {
+    "file": "status.idle.vfat-card.json",
+    "request": "GET /v1/status",
+    "status": 200,
+    "provenance": "handler+hostfill",
+    "note": "host-filled: meta.boot_id, meta.device_uptime_s (/proc), storage.record_target, volumes[].mountpoint/uptime_s (temp dir on the host), volumes[] total/free/used/used_pct (statfs is a stub off-device), camera.uptime_s, recording.uptime_s (wall-clock since_unix diff)"
+  },
+  {
+    "file": "status.recording.json",
+    "request": "GET /v1/status",
+    "status": 200,
+    "provenance": "handler+hostfill",
+    "note": "host-filled: meta.boot_id, meta.device_uptime_s (/proc), storage.record_target, volumes[].mountpoint/uptime_s (temp dir on the host), volumes[] total/free/used/used_pct (statfs is a stub off-device), camera.uptime_s, recording.uptime_s (wall-clock since_unix diff)"
+  },
+  {
+    "file": "storage.no-card.json",
+    "request": "GET /v1/storage?refresh=1",
+    "status": 200,
+    "provenance": "handler+hostfill",
+    "note": "no card mounted (build 40 and later). host-filled: mountpoint"
+  },
+  {
+    "file": "storage.ok.json",
+    "request": "GET /v1/storage?refresh=1",
+    "status": 200,
+    "provenance": "handler+hostfill",
+    "note": "host-filled: mountpoint, total/free/used bytes (statfs stub off-device), recordings entry bytes and unaccounted_bytes scaled to a ~54 GB card, scan_seconds; one extra .Spotlight-V100 entry appended to show known:false"
+  },
+  {
+    "file": "time.error.validation.json",
+    "request": "POST /v1/time",
+    "status": 422,
+    "provenance": "handler"
+  },
+  {
+    "file": "time.ok.json",
+    "request": "POST /v1/time",
+    "status": 200,
+    "provenance": "handler",
+    "note": "request {\"unix_ns\":1794400000000000000,\"uncertainty_ns\":8000000}"
+  },
+  {
+    "file": "time.with-previous-round-trip.json",
+    "request": "POST /v1/time",
+    "status": 200,
+    "provenance": "handler",
+    "note": "request {\"unix_ns\":1794400001500000000,\"uncertainty_ns\":8000000,\"previous_round_trip_ns\":21000000}"
+  },
+  {
+    "file": "token-refresh.ok.json",
+    "request": "POST /v1/token/refresh",
+    "status": 200,
+    "provenance": "handler"
+  },
+  {
+    "file": "update-bundle.error.already-attempted.json",
+    "request": "PUT /v1/update/bundle (same bytes again)",
+    "status": 409,
+    "provenance": "handler",
+    "note": "same bundle again after the updater recorded its attempt (update marker written with update.SaveMarker)"
+  },
+  {
+    "file": "update-bundle.error.recording-active.json",
+    "request": "PUT /v1/update/bundle",
+    "status": 409,
+    "provenance": "handler"
+  },
+  {
+    "file": "update-bundle.error.signature-invalid.json",
+    "request": "PUT /v1/update/bundle",
+    "status": 400,
+    "provenance": "handler",
+    "note": "no X-Bundle-Signature header"
+  },
+  {
+    "file": "update-bundle.ok.json",
+    "request": "PUT /v1/update/bundle (X-Bundle-Signature, after POST /v1/time)",
+    "status": 200,
+    "provenance": "handler",
+    "note": "signature verifier stubbed (test key); response shape is the real handler's"
+  },
+  {
+    "file": "update-card-result.already-current.json",
+    "request": "update card file upgrade/results/\u003cdevice_id\u003e.json (not served by the API)",
+    "provenance": "struct",
+    "note": "update card whose bundle the device already runs (confirmed)"
+  },
+  {
+    "file": "update-card-result.card-older.json",
+    "request": "update card file upgrade/results/\u003cdevice_id\u003e.json (not served by the API)",
+    "provenance": "struct",
+    "note": "card older than running firmware, no force file"
+  },
+  {
+    "file": "update-last-result.error.not-found.json",
+    "request": "GET /v1/update/last-result",
+    "status": 404,
+    "provenance": "handler",
+    "note": "no update attempted on this device"
+  },
+  {
+    "file": "update-last-result.signature-invalid.json",
+    "request": "GET /v1/update/last-result",
+    "status": 200,
+    "provenance": "struct"
+  },
+  {
+    "file": "update-last-result.success.json",
+    "request": "GET /v1/update/last-result",
+    "status": 200,
+    "provenance": "struct",
+    "note": "API-pushed bundle; bundle_received_utc from the receipt PUT /v1/update/bundle wrote"
+  },
+  {
+    "file": "user-metadata.put.json",
+    "request": "PUT /v1/recordings/s000412_k3f9qa/logs/user_metadata.json",
+    "status": 200,
+    "provenance": "handler"
+  },
+  {
+    "file": "wifi-forget.error.not-found.json",
+    "request": "DELETE /v1/wifi/SiteOffice",
+    "status": 404,
+    "provenance": "handler",
+    "note": "SSID not in the saved list"
+  },
+  {
+    "file": "wifi-scan.error.recording-active.json",
+    "request": "GET /v1/wifi/scan",
+    "status": 409,
+    "provenance": "handler"
+  },
+  {
+    "file": "wifi-scan.ok.json",
+    "request": "GET /v1/wifi/scan",
+    "status": 200,
+    "provenance": "handler+hostfill",
+    "note": "host-filled: scanned_uptime_s (/proc/uptime)"
+  },
+  {
+    "file": "wifi.get.json",
+    "request": "GET /v1/wifi",
+    "status": 200,
+    "provenance": "handler"
+  },
+  {
+    "file": "wifi.post.error.station-disabled.json",
+    "request": "POST /v1/wifi",
+    "status": 409,
+    "provenance": "handler",
+    "note": "station mode is off in production (Deps.StationModeEnabled false)"
+  }
+]

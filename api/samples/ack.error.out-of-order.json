@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "ack_out_of_order",
+    "message": "an earlier segment is not acked yet; ack segments in index order",
+    "retryable": false
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "validation",
+    "message": "every artifact hash is required (left_sha256 missing)",
+    "retryable": false
+  }
+}

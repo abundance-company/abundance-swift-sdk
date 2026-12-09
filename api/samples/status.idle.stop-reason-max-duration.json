@@ -1,0 +1,116 @@
+{
+  "meta": {
+    "boot_id": "9b2f4c1e-7d3a-4e8b-a5c6-0f1e2d3c4b5a",
+    "device_uptime_s": 5412.37,
+    "time_synced": true
+  },
+  "camera": {
+    "state": "ready",
+    "device_path": "/dev/video9",
+    "uptime_s": 5401.6
+  },
+  "storage": {
+    "record_target": "/mnt/sdcard/recordings",
+    "volumes": [
+      {
+        "mountpoint": "/mnt/sdcard",
+        "mounted": true,
+        "filesystem": "exfat",
+        "uptime_s": 5398.2,
+        "total_bytes": 255869321216,
+        "free_bytes": 201334472704,
+        "used_bytes": 54534848512,
+        "used_pct": 21.31
+      }
+    ],
+    "sd_card": {
+      "cid": "9f5449303030303030a1b2c3d4016a01",
+      "manfid": "0x00009f",
+      "oemid": "0x5449",
+      "name": "00000",
+      "serial": "0xa1b2c3d4",
+      "date": "10/2026",
+      "hwrev": "0x0",
+      "fwrev": "0x0",
+      "size_bytes": 255869321216
+    }
+  },
+  "recording": {
+    "state": "idle",
+    "available": true,
+    "segment_seconds": 120,
+    "segments_on_disk": 0,
+    "stop_reason": "max_duration"
+  },
+  "stream": {
+    "state": "idle",
+    "available": true,
+    "port": 8443
+  },
+  "network": {
+    "station": {
+      "state": "disconnected"
+    },
+    "ap": {
+      "ssid": "SAI4-12345678",
+      "channel": 36,
+      "width_mhz": 80
+    }
+  },
+  "ble": {
+    "state": "advertising",
+    "registered": true,
+    "last_probe_ok_ago_s": 4,
+    "probe_failures": 0,
+    "recoveries": 0,
+    "info_reads": 3,
+    "commands": 1,
+    "auth_failures": 0,
+    "ap_ensures": 1,
+    "advert_updates": 27,
+    "connected_peers": 0,
+    "ghost_reaps": 0,
+    "advert_rearms": 0,
+    "hci_transport_errors": 0,
+    "hci_force_disconnects": 0,
+    "chip_faults": 0
+  },
+  "thermal": {
+    "zones": [
+      {
+        "name": "soc-thermal",
+        "temp_c": 58.3
+      },
+      {
+        "name": "bigcore0-thermal",
+        "temp_c": 59.1
+      },
+      {
+        "name": "bigcore1-thermal",
+        "temp_c": 58.8
+      },
+      {
+        "name": "littlecore-thermal",
+        "temp_c": 57.6
+      },
+      {
+        "name": "gpu-thermal",
+        "temp_c": 55.2
+      },
+      {
+        "name": "npu-thermal",
+        "temp_c": 56
+      }
+    ],
+    "max_c": 59.1,
+    "throttled": false,
+    "sampled_uptime_s": 5410
+  },
+  "power": {
+    "vin_mv": 5084,
+    "vin_min_mv": 5012,
+    "vin_mean_mv": 5071,
+    "undervoltage": false,
+    "undervoltage_events": 0
+  }
+}

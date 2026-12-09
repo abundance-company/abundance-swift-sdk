@@ -1,0 +1,10 @@
+{
+  "capabilities": [
+    "metrics",
+    "control",
+    "config",
+    "offload"
+  ],
+  "session_token": "PO8VxzxpakEbhwycVipOLvCotfsw2FFaJAqhdKX-Z7c",
+  "token_expires_at": 1796992000
+}

@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "signature_invalid",
+    "message": "X-Bundle-Signature required",
+    "retryable": false
+  }
+}

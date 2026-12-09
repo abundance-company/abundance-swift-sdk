@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "not_found",
+    "message": "session has no audio sidecar",
+    "retryable": false
+  }
+}

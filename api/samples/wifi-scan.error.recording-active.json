@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "recording_active",
+    "message": "stop the recording or preview first",
+    "retryable": true
+  }
+}

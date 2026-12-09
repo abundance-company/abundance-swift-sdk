@@ -1,0 +1,11 @@
+{
+  "error": {
+    "code": "left_sha_mismatch",
+    "message": "left video hash does not match",
+    "details": {
+      "expected": "031ca5928b19979dc122d4c7a4311d86bd2b3229a13cb264d8f765139451719c",
+      "got": "00"
+    },
+    "retryable": false
+  }
+}

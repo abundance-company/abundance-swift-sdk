@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "seq": 12,
+  "ts": 1794400000.25,
+  "data": {
+    "type": "error",
+    "code": "buffer_warn",
+    "message": "recording buffer filling"
+  }
+}

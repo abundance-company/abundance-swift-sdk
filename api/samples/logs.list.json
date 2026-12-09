@@ -1,0 +1,15 @@
+{
+  "id": "s000412_k3f9qa",
+  "logs": [
+    {
+      "name": "health.jsonl",
+      "size_bytes": 20,
+      "sha256": "879b6f12d0a2383865e6cc2a9626b8e38cbb8398d3335504cd51cd7b2383bace"
+    },
+    {
+      "name": "clock-model.json",
+      "size_bytes": 14,
+      "sha256": "50208d78350a7a160dec59a82df1499b6ca7da33e54c5eb11c97e342118e68bb"
+    }
+  ]
+}

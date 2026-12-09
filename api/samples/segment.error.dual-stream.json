@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "dual_stream",
+    "message": "capture-profile v2 segment: fetch video/left and video/right",
+    "retryable": false
+  }
+}

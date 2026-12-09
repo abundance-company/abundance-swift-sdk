@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "not_found",
+    "message": "Wi-Fi network is not saved",
+    "retryable": false
+  }
+}

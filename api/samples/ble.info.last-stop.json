@@ -1,0 +1,25 @@
+{
+  "v": 1,
+  "device_id": "12345678-90ab-4cde-8f01-23456789abcd",
+  "factory_uuid": "0000020000000001",
+  "firmware": "1.3.13",
+  "firmware_number": 43,
+  "nonce": "3cef15c73c696a411b870c9c562a4e2e",
+  "ap": {
+    "ssid": "SAI4-12345678",
+    "bssid": "56:31:23:0e:cd:36",
+    "channel": 36,
+    "up": true
+  },
+  "recording": "idle",
+  "camera": "ready",
+  "sd_free_gb": 187,
+  "time_synced": true,
+  "last_stop": {
+    "seq": 7,
+    "session": "s000413_p8m2zt",
+    "reason": "power",
+    "started_at": "2026-11-14T08:01:12Z",
+    "seconds": 3184
+  }
+}

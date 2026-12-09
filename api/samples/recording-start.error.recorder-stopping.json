@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "recorder_stopping",
+    "message": "the recorder is stopping; retry once it is idle",
+    "retryable": true
+  }
+}

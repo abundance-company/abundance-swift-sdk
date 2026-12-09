@@ -1,0 +1,13 @@
+{
+  "capabilities": [
+    "metrics",
+    "control",
+    "config",
+    "offload"
+  ],
+  "device_id": "12345678-90ab-4cde-8f01-23456789abcd",
+  "firmware_number": 43,
+  "firmware_version": "1.3.13",
+  "session_token": "wReH4Wo_jqPuo5yPj4-vPWYShdg0x8nmkAvTHwS_e44",
+  "token_expires_at": 1796992000
+}

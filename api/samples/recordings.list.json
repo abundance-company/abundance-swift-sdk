@@ -1,0 +1,40 @@
+{
+  "recordings": [
+    {
+      "id": "s000414_w5c7nb",
+      "segment_count": 2,
+      "total_bytes": 50583,
+      "state": "incomplete",
+      "reason": "recording in progress; 2 segments on the card",
+      "retryable": true
+    },
+    {
+      "id": "s000413_p8m2zt",
+      "segment_count": 3,
+      "total_bytes": 75715,
+      "state": "ready",
+      "utc_fit": {
+        "status": "ok"
+      }
+    },
+    {
+      "id": "s000412_k3f9qa",
+      "segment_count": 2,
+      "total_bytes": 48978,
+      "state": "ready",
+      "utc_fit": {
+        "status": "ok"
+      }
+    },
+    {
+      "id": "s000411_d4h6rx",
+      "segment_count": 1,
+      "total_bytes": 25592,
+      "state": "ready",
+      "utc_fit": {
+        "status": "none",
+        "reason": "stale_phone_time_anchors"
+      }
+    }
+  ]
+}

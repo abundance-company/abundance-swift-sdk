@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "reboot_required",
+    "message": "firmware update applied; reboot the device before recording",
+    "retryable": false
+  }
+}

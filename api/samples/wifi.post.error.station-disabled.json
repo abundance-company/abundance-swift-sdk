@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "station_disabled",
+    "message": "station mode is disabled: this device only hosts its own network",
+    "retryable": false
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "capability_denied",
+    "message": "missing capability: metrics",
+    "retryable": false
+  }
+}

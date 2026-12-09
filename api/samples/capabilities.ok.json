@@ -1,0 +1,12 @@
+{
+  "device_id": "12345678-90ab-4cde-8f01-23456789abcd",
+  "factory_uuid": "0000020000000001",
+  "firmware_version": "1.3.13",
+  "firmware_number": 43,
+  "capabilities": [
+    "metrics",
+    "control",
+    "config",
+    "offload"
+  ]
+}
